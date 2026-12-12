@@ -1,0 +1,11 @@
+.gradle/
+build/
+.kotlin/
+local.properties
+*.iml
+.idea/
+.cxx/
+captures/
+# FFmpeg ビルドのキャッシュと成果物 (build.sh で再生成できる)
+ffmpeg-build/.cache/
+native/prebuilt/

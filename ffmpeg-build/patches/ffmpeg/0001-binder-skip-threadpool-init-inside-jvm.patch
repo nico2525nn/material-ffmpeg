@@ -1,0 +1,25 @@
+--- a/compat/android/binder.c
++++ b/compat/android/binder.c
+@@ -27,6 +27,7 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ 
++#include "libavcodec/jni.h"
+ #include "libavutil/log.h"
+ #include "binder.h"
+ 
+@@ -94,6 +95,14 @@
+ 
+ void android_binder_threadpool_init_if_required(void)
+ {
++    /* Inside an app process (a JVM has been registered with av_jni_set_java_vm),
++     * ART has already started the Binder thread pool. Changing its size there
++     * aborts on newer Android ("Binder threadpool cannot be shrunk after starting"). */
++    if (av_jni_get_java_vm(NULL)) {
++        av_log(NULL, AV_LOG_DEBUG,
++               "android/binder: running inside a JVM, thread pool already started\n");
++        return;
++    }
+ #if __ANDROID_API__ >= 24
+     if (android_get_device_api_level() < 35) {
+         // the issue with the thread pool was introduced in Android 15 (API 35)
