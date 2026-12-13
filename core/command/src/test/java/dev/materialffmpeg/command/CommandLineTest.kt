@@ -33,6 +33,12 @@ class CommandLineTest {
 
     @Test(expected = CommandLine.ParseException::class) fun unterminatedDouble() { t("-vf \"abc") }
 
+    @Test fun joinRoundTrips() {
+        val args = listOf("-i", "{in}", "-vf", "scale=-2:720,format=yuv420p", "-metadata", "title=It's a test", "-x", "")
+        assertEquals(args, t(CommandLine.join(args)))
+        assertEquals("-i {in} -c:v libx264", CommandLine.join(listOf("-i", "{in}", "-c:v", "libx264")))
+    }
+
     @Test fun splitProgram() {
         assertEquals("ffprobe" to listOf("-i", "x"), CommandLine.splitProgram(t("/usr/bin/ffprobe -i x")))
         assertEquals(null to listOf("-i", "x"), CommandLine.splitProgram(t("-i x")))

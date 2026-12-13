@@ -72,6 +72,17 @@ object CommandLine {
         return out
     }
 
+    /** argv をシェルに貼れる 1 行にする ([tokenize] の逆) */
+    fun join(args: List<String>): String = args.joinToString(" ") { quote(it) }
+
+    fun quote(arg: String): String = when {
+        arg.isEmpty() -> "''"
+        arg.all { it.isLetterOrDigit() || it in SAFE } -> arg
+        else -> "'" + arg.replace("'", "'\\''") + "'"
+    }
+
+    private const val SAFE = "-_./:=,+@%{}"
+
     /** 先頭がプログラム名 (ffmpeg / ffprobe) なら取り除き、どちらだったかを返す */
     fun splitProgram(tokens: List<String>): Pair<String?, List<String>> {
         val first = tokens.firstOrNull()?.substringAfterLast('/') ?: return null to tokens
