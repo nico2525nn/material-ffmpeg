@@ -1,0 +1,208 @@
+package dev.materialffmpeg.preset
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CommandBuilderTest {
+
+    private fun probe(
+        vcodec: String? = "h264", acodec: String? = "aac", format: String = "mov,mp4,m4a,3gp,3g2,mj2",
+        space: String = "bt709", trc: String = "bt709", vbr: Long = 10_000_000,
+    ): MediaInfo {
+        val streams = buildList {
+            if (vcodec != null) add("""{"codec_type":"video","codec_name":"$vcodec","width":1920,"height":1080,
+                "avg_frame_rate":"30/1","pix_fmt":"yuv420p","bit_rate":"$vbr","color_space":"$space",
+                "color_primaries":"${if (space == "bt2020nc") "bt2020" else "bt709"}","color_transfer":"$trc","color_range":"tv"}""")
+            if (acodec != null) add("""{"codec_type":"audio","codec_name":"$acodec","channels":2,"sample_rate":"48000","bit_rate":"128000"}""")
+        }
+        return MediaInfo.parse("""{"streams":[${streams.joinToString(",")}],
+            "format":{"format_name":"$format","duration":"60.5","size":"80000000","bit_rate":"10500000"}}""")
+    }
+
+    private val qti = CommandBuilder { codec, _, _, _, mode, tenBit ->
+        when {
+            codec != VideoCodec.HEVC || mode == RateMode.CQ -> null
+            else -> HwEncoder("c2.qti.hevc.encoder", codec, setOf(RateMode.VBR, RateMode.CBR), true, 100_000, true)
+        }
+    }
+    private fun build(s: OutputSettings, info: MediaInfo = probe()) = qti.build(s, info, "IN", "OUT")
+
+    @Test fun defaultsAreRemux() {
+        val s = CommandBuilder.defaults(probe())
+        assertEquals(OutputSettings(Container.MP4, VideoSettings.Copy, AudioSettings.Copy), s)
+        val r = build(s)
+        assertTrue(r.problems.isEmpty())
+        assertEquals(listOf("-y", "-i", "IN", "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", "-c:a", "copy",
+            "-movflags", "+faststart", "-f", "mp4", "OUT"), r.args)
+    }
+
+    @Test fun audioOnlyDefaults() {
+        assertEquals(Container.MP3, CommandBuilder.defaults(probe(vcodec = null, acodec = "mp3")).container)
+    }
+
+    @Test fun hardwareHevcIncludesCodecNameAndOperatingRate() {
+        val v = probe().video!!
+        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, v)
+        val r = build(OutputSettings(Container.MP4, e, AudioSettings.Copy))
+        assertTrue(r.problems.isEmpty())
+        assertTrue(r.args.containsAll(listOf("hevc_mediacodec", "-codec_name", "c2.qti.hevc.encoder", "-operating_rate", "240",
+            "-bitrate_mode", "vbr", "-tag:v", "hvc1", "-colorspace", "bt709")))
+        assertEquals(e.bitrateKbps, 4354) // 1920*1080*30*0.07
+    }
+
+    @Test fun missingHardwareEncoderIsAProblem() {
+        val e = CommandBuilder.defaultEncode(VideoEncoder.H264_MEDIACODEC, probe().video!!)
+        val r = build(OutputSettings(Container.MP4, e, AudioSettings.Copy))
+        assertTrue(r.problems.single().contains("HW エンコーダがありません"))
+    }
+
+    @Test fun x264CrfWithPresetScaleAndFps() {
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, probe().video!!).copy(height = 720, fps = 24.0, quality = 20)
+        val args = build(OutputSettings(Container.MKV, e, AudioSettings.Encode(AudioEncoder.OPUS, 96))).args
+        assertEquals("scale=-2:720:flags=bicubic,fps=24,format=yuv420p", args[args.indexOf("-vf") + 1])
+        assertTrue(args.containsAll(listOf("libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "libopus", "-b:a", "96k")))
+    }
+
+    @Test fun x265TenBitKeepsHdrTags() {
+        val info = probe(space = "bt2020nc", trc = "smpte2084")
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX265, info.video!!).copy(tenBit = true)
+        val args = build(OutputSettings(Container.MKV, e, AudioSettings.Copy), info).args
+        assertEquals("format=yuv420p10le", args[args.indexOf("-vf") + 1])
+        // SW エンコーダは色情報を自動で引き継ぐので明示しない
+        assertFalse(args.contains("-color_trc"))
+    }
+
+    @Test fun hdrToEightBitIsToneMapped() {
+        val info = probe(space = "bt2020nc", trc = "smpte2084")
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!)
+        val args = build(OutputSettings(Container.MP4, e, AudioSettings.Copy), info).args
+        assertTrue(args[args.indexOf("-vf") + 1].contains("tonemap=hable"))
+    }
+
+    @Test fun invalidColorTagsAreFixed() {
+        val info = probe(space = "ycgco", trc = "log316")
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!)
+        val args = build(OutputSettings(Container.MP4, e, AudioSettings.Copy), info).args
+        assertTrue(args[args.indexOf("-vf") + 1].startsWith("setparams=colorspace=bt709"))
+    }
+
+    @Test fun missingColorTagsAreLeftAlone() {
+        val info = MediaInfo.parse("""{"streams":[{"codec_type":"video","codec_name":"h264","width":1280,"height":720,
+            "avg_frame_rate":"30/1","pix_fmt":"yuv420p"}],"format":{"duration":"1"}}""")
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!)
+        val args = build(OutputSettings(Container.MP4, e, AudioSettings.Disabled), info).args
+        assertEquals("format=yuv420p", args[args.indexOf("-vf") + 1])
+        assertFalse(args.contains("-colorspace"))
+    }
+
+    @Test fun vp9CrfUsesZeroBitrate() {
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBVPX_VP9, probe().video!!)
+        val args = build(OutputSettings(Container.WEBM, e, AudioSettings.Encode(AudioEncoder.OPUS, 128))).args
+        assertTrue(args.containsAll(listOf("-deadline", "realtime", "-cpu-used", "6", "-crf", "32", "-b:v", "0")))
+    }
+
+    @Test fun incompatibleCopyIsAProblem() {
+        val r = build(OutputSettings(Container.WEBM, VideoSettings.Copy, AudioSettings.Copy))
+        assertEquals(2, r.problems.size)
+    }
+
+    @Test fun trimWithCopy() {
+        val r = build(OutputSettings(Container.MP4, VideoSettings.Copy, AudioSettings.Copy, startUs = 10_000_000, endUs = 25_500_000))
+        assertEquals(listOf("-y", "-ss", "10", "-to", "25.5", "-i", "IN"), r.args.take(7))
+        assertTrue(r.args.containsAll(listOf("-avoid_negative_ts", "make_zero")))
+    }
+
+    @Test fun mkvFullCopyMapsEverything() {
+        val r = build(OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Copy))
+        assertTrue(r.args.containsAll(listOf("-map", "0")))
+        assertFalse(r.args.contains("0:v:0"))
+    }
+
+    @Test fun audioOnlyContainerDropsVideo() {
+        val r = build(OutputSettings(Container.M4A, VideoSettings.Copy, AudioSettings.Copy))
+        assertTrue(r.args.contains("-vn"))
+        assertTrue(r.problems.isEmpty())
+    }
+
+    @Test fun extraArgsGoBeforeOutput() {
+        val r = qti.build(OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Copy), probe(), "IN", "OUT",
+            extraArgs = listOf("-metadata", "title=x"))
+        assertEquals(listOf("-metadata", "title=x", "-f", "matroska", "OUT"), r.args.takeLast(5))
+    }
+
+    @Test
+    fun hwHevc10BitUsesP010AndMain10() {
+        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, probe().video!!).copy(tenBit = true)
+        val r = qti.build(OutputSettings(Container.MP4, e, AudioSettings.Copy), probe(), "in", "out")
+        val a = r.args.joinToString(" ")
+        assertTrue(a, "format=p010le" in a)
+        assertTrue(a, "-profile:v main10" in a)
+        assertTrue(r.problems.toString(), r.problems.isEmpty())
+    }
+
+    @Test
+    fun hwUnsupportedModeIsProblem() {
+        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, probe().video!!).copy(mode = RateMode.CQ)
+        val r = qti.build(OutputSettings(Container.MP4, e, AudioSettings.Copy), probe(), "in", "out")
+        assertTrue(r.problems.isNotEmpty())
+    }
+
+    @Test
+    fun hwBitrateClampedToMax() {
+        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, probe().video!!).copy(bitrateKbps = 500_000)
+        val a = qti.build(OutputSettings(Container.MP4, e, AudioSettings.Copy), probe(), "in", "out").args.joinToString(" ")
+        assertTrue(a, "-b:v 100000k" in a)
+    }
+
+    @Test
+    fun customEncoderWithOptions() {
+        val v = VideoSettings.Custom("libaom-av1", bitrateKbps = 2000, pixFmt = "yuv420p", options = mapOf("cpu-used" to "8"))
+        val au = AudioSettings.Custom("libopus", bitrateKbps = 96, options = mapOf("vbr" to "on"))
+        val a = qti.build(OutputSettings(Container.MKV, v, au), probe(), "in", "out").args.joinToString(" ")
+        assertTrue(a, "-vf format=yuv420p -c:v libaom-av1 -b:v 2000k -cpu-used 8" in a)
+        assertTrue(a, "-c:a libopus -b:a 96k -vbr on" in a)
+    }
+
+    @Test
+    fun parseEncodersList() {
+        val text = """
+            Encoders:
+             V..... = Video
+             ------
+             V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
+             V..X.. hevc_mediacodec      MediaCodec HEVC encoder (codec hevc)
+             A....D libopus              libopus Opus (codec opus)
+             S..... ass                  ASS (Advanced SubStation Alpha) subtitle (codec ass)
+        """.trimIndent()
+        val list = FfmpegHelp.parseEncoders(text)
+        assertEquals(listOf("libx264", "hevc_mediacodec", "libopus", "ass"), list.map { it.name })
+        assertTrue(list[1].experimental && list[1].isHardware)
+        assertTrue(list[2].isAudio)
+    }
+
+    @Test
+    fun parseEncoderHelp() {
+        val text = """
+Encoder libx264 [libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10]:
+    General capabilities: dr1 delay threads 
+    Threading capabilities: other
+    Supported pixel formats: yuv420p yuvj420p yuv422p yuv420p10le
+libx264 AVOptions:
+  -preset            <string>     E..V....... Set the encoding preset (cf. x264 --fullhelp) (default "medium")
+  -crf               <float>      E..V....... Select the quality for constant quality mode (from -1 to FLT_MAX) (default -1)
+  -aq-mode           <int>        E..V....... AQ method (from -1 to INT_MAX) (default -1)
+     none            0            E..V.......
+     variance        1            E..V....... Variance AQ (complexity mask)
+  -tune              <string>     E..V....... Tune the encoding params (cf. x264 --fullhelp)
+"""
+        val h = FfmpegHelp.parseEncoderHelp("libx264", text)
+        assertEquals(listOf("yuv420p", "yuvj420p", "yuv422p", "yuv420p10le"), h.pixFmts)
+        assertEquals(listOf("preset", "crf", "aq-mode", "tune"), h.options.map { it.name })
+        assertEquals("medium", h.options[0].default)
+        assertEquals("-1" to "FLT_MAX", h.options[1].min to h.options[1].max)
+        assertEquals(listOf("none", "variance"), h.options[2].constants.map { it.first })
+        assertEquals("Select the quality for constant quality mode", h.options[1].help)
+    }
+}

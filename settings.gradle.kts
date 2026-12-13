@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "material-ffmpeg"
-include(":app", ":core:engine", ":core:command")
+include(":app", ":core:engine", ":core:command", ":core:preset")
