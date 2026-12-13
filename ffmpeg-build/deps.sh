@@ -36,8 +36,9 @@ Libs: -lz
 Cflags:
 PC
 
-  # bionic は pthread / rt を libc に含むが、-lpthread を要求するビルドがあるので空の代替を置く
-  for stub in pthread rt; do
+  # bionic は pthread / rt を libc に含むが、-lpthread を要求するビルドがあるので空の代替を置く。
+  # FFmpeg の configure は snappy / chromaprint で -lstdc++ を直接要求する (実体は c++_static でリンクされる)
+  for stub in pthread rt stdc++; do
     [[ -f "$PREFIX/lib/lib$stub.a" ]] || "$AR" rcs "$PREFIX/lib/lib$stub.a"
   done
 }
@@ -336,11 +337,144 @@ build_rubberband() {
     -Dladspa=disabled -Dlv2=disabled -Dvamp=disabled -Dcmdline=disabled -Dtests=disabled
 }
 
+# --- 第 3 弾 -------------------------------------------------------------------
+
+build_aom() {
+  dep_unpack aom
+  local cpu=arm64; [[ "$DEP_ABI" == x86_64 ]] && cpu=x86_64
+  dep_cmake "$DEP_SRC" "$DEP_SRC/../aom_build" -DAOM_TARGET_CPU=$cpu -DCONFIG_RUNTIME_CPU_DETECT=1 \
+    -DENABLE_DOCS=0 -DENABLE_EXAMPLES=0 -DENABLE_TESTS=0 -DENABLE_TOOLS=0 -DENABLE_TESTDATA=0
+  cmake --build "$DEP_SRC/../aom_build" -j "$JOBS"
+  cmake --install "$DEP_SRC/../aom_build"
+}
+
+build_vvenc() {
+  dep_unpack vvenc
+  dep_cmake_install "$DEP_SRC" -DVVENC_LIBRARY_ONLY=ON -DVVENC_ENABLE_LINK_TIME_OPT=OFF -DVVENC_INSTALL_FULLFEATURE_APP=OFF
+}
+
+build_kvazaar() {
+  dep_unpack kvazaar
+  dep_cmake_install "$DEP_SRC" -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF
+}
+
+build_xvid() {
+  dep_unpack xvid
+  # aarch64 用のアセンブリは無いので C 実装 (x86_64 も簡単のため無効化)
+  dep_autotools_install "$DEP_SRC/build/generic" --disable-assembly
+  rm -f "$PREFIX"/lib/libxvidcore.so*
+}
+
+build_theora() {
+  dep_unpack theora
+  dep_autotools_install "$DEP_SRC" --disable-examples --disable-spec --disable-doc --disable-asm \
+    --with-ogg="$PREFIX"
+}
+
+build_openjpeg() {
+  dep_unpack openjpeg
+  dep_cmake_install "$DEP_SRC" -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF
+}
+
+build_speex() {
+  dep_unpack speex
+  dep_autotools_install "$DEP_SRC" --disable-binaries
+}
+
+build_opencoreamr() {
+  dep_unpack opencoreamr
+  dep_autotools_install "$DEP_SRC" --disable-examples
+}
+
+build_voamrwbenc() {
+  dep_unpack voamrwbenc
+  dep_autotools_install "$DEP_SRC"
+}
+
+build_lc3() {
+  dep_unpack lc3
+  dep_meson_install "$DEP_SRC" -Dtools=false -Dpython=false
+}
+
+# ARIB STD-B24 字幕 (日本の放送)
+build_aribcaption() {
+  dep_unpack aribcaption
+  dep_cmake_install "$DEP_SRC" -DARIBCC_BUILD_TESTS=OFF -DARIBCC_SHARED_LIBRARY=OFF \
+    -DARIBCC_USE_FREETYPE=ON -DARIBCC_USE_FONTCONFIG=ON
+  # 同梱の MD5_Init などが OpenSSL (libcrypto) と衝突するので名前を変える
+  dep_prefix_syms "$PREFIX/lib/libaribcaption.a" aribcc_ '^MD5_'
+}
+
+# $1 = 静的ライブラリ, $2 = 接頭辞, $3 = 対象シンボルの正規表現 (定義も参照もまとめて変える)
+dep_prefix_syms() {
+  local sym args=()
+  while read -r sym; do args+=(--redefine-sym "$sym=$2$sym"); done < <("$NM" -g --defined-only "$1" 2>/dev/null | awk '{print $3}' | grep -E "$3" | sort -u)
+  [[ ${#args[@]} -eq 0 ]] || "$TC/bin/llvm-objcopy" "${args[@]}" "$1"
+}
+
+build_snappy() {
+  dep_unpack snappy
+  dep_cmake_install "$DEP_SRC" -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF
+}
+
+build_lcms2() {
+  dep_unpack lcms2
+  dep_autotools_install "$DEP_SRC"
+}
+
+build_vmaf() {
+  dep_unpack vmaf
+  dep_meson_install "$DEP_SRC/libvmaf" -Denable_tests=false -Denable_docs=false -Denable_tools=false \
+    -Dbuilt_in_models=true -Denable_float=true
+}
+
+build_mysofa() {
+  dep_unpack mysofa
+  dep_cmake_install "$DEP_SRC" -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF
+}
+
+build_chromaprint() {
+  dep_unpack chromaprint
+  # NDK のツールチェーンは探索先を sysroot に付け替えるので、同梱の kissfft を直接指定する
+  dep_cmake_install "$DEP_SRC" -DFFT_LIB=kissfft -DKISSFFT_SOURCE_DIR="$DEP_SRC/src/3rdparty/kissfft" \
+    -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF
+}
+
+build_qrencode() {
+  dep_unpack qrencode
+  dep_cmake_install "$DEP_SRC" -DWITH_TOOLS=NO -DWITH_TESTS=NO
+}
+
+build_quirc() {
+  dep_unpack quirc
+  # Makefile は SDL / OpenCV のデモも前提にするので、ライブラリ部分だけを直接コンパイルする
+  local f objs=()
+  for f in "$DEP_SRC"/lib/*.c; do
+    "$CC" $DEP_CFLAGS -I"$DEP_SRC/lib" -c "$f" -o "${f%.c}.o"
+    objs+=("${f%.c}.o")
+  done
+  "$AR" rcs "$DEP_SRC/libquirc.a" "${objs[@]}"
+  install -m644 "$DEP_SRC/libquirc.a" "$PREFIX/lib/"
+  install -m644 "$DEP_SRC/lib/quirc.h" "$PREFIX/include/"
+}
+
+build_gme() {
+  dep_unpack gme
+  dep_cmake_install "$DEP_SRC" -DGME_BUILD_SHARED=OFF -DGME_BUILD_STATIC=ON -DGME_BUILD_TESTING=OFF \
+    -DGME_BUILD_EXAMPLES=OFF -DENABLE_UBSAN=OFF
+}
+
+build_libbluray() {
+  dep_unpack libbluray
+  dep_meson_install "$DEP_SRC" -Denable_tools=false -Denable_docs=false -Denable_examples=false \
+    -Dbdj_jar=disabled -Dfontconfig=enabled -Dfreetype=enabled -Dlibxml2=enabled
+}
+
 # CMake の暗黙リンクライブラリが "-l-l:libunwind.a" のような壊れた形で .pc に入ることがあるので取り除く
 deps_sanitize_pc() {
   local pc
   for pc in "$PREFIX"/lib/pkgconfig/*.pc; do
-    sed -i -E 's/ -l-l:[^ ]+//g; s/ -l:[^ ]+//g' "$pc"
+    sed -i -E 's/ -l-l:[^ ]+//g; s/ -l:[^ ]+//g; s/ -l-pthread/ -pthread/g' "$pc"
   done
 }
 
@@ -370,6 +504,26 @@ dep_ffmpeg_flag() {
     srt) echo --enable-libsrt ;;
     vidstab) echo --enable-libvidstab ;;
     rubberband) echo --enable-librubberband ;;
+    aom) echo --enable-libaom ;;
+    vvenc) echo --enable-libvvenc ;;
+    kvazaar) echo --enable-libkvazaar ;;
+    xvid) echo --enable-libxvid ;;
+    theora) echo --enable-libtheora ;;
+    openjpeg) echo --enable-libopenjpeg ;;
+    speex) echo --enable-libspeex ;;
+    opencoreamr) echo --enable-libopencore-amrnb --enable-libopencore-amrwb ;;
+    voamrwbenc) echo --enable-libvo-amrwbenc ;;
+    lc3) echo --enable-liblc3 ;;
+    aribcaption) echo --enable-libaribcaption ;;
+    snappy) echo --enable-libsnappy ;;
+    lcms2) echo --enable-lcms2 ;;
+    vmaf) echo --enable-libvmaf ;;
+    mysofa) echo --enable-libmysofa ;;
+    chromaprint) echo --enable-chromaprint ;;
+    qrencode) echo --enable-libqrencode ;;
+    quirc) echo --enable-libquirc ;;
+    gme) echo --enable-libgme ;;
+    libbluray) echo --enable-libbluray ;;
   esac
 }
 
@@ -386,21 +540,34 @@ deps_select() {
   done
 }
 
-# $1 = abi。ビルド済み (stamp あり) のものはスキップする
+# $1 = abi。ビルド済み (stamp あり) のものはスキップする。
+# 失敗したものは DEPS_FAILED に入れて飛ばし (FFmpeg はそれ抜きでビルドする)、最後に一覧を出す
 deps_build_all() {
   deps_env "$1"
-  local d
+  DEPS_FAILED=()
+  local d ok=()
   for d in "${DEPS_ENABLED[@]}"; do
     local stamp="$PREFIX/.stamp-$d"
-    if [[ -f "$stamp" ]]; then continue; fi
+    if [[ -f "$stamp" ]]; then ok+=("$d"); continue; fi
     log "[$1] dep: $d"
     local logf="$DEP_BUILD_ROOT/$d.log"
-    if ! ( "build_$d" ) > "$logf" 2>&1; then
-      tail -40 "$logf"
-      echo "dep build failed: $d (log: $logf)" >&2
-      exit 1
+    # if の条件の中では set -e が効かない (途中の失敗を見逃す) ので、終了コードを別に取る
+    # (|| で受けても同じなので、set +e の外側で素のまま実行する)
+    local rc
+    set +e
+    ( set -e; "build_$d" ) > "$logf" 2>&1
+    rc=$?
+    set -e
+    if [[ $rc -eq 0 ]]; then
+      deps_sanitize_pc
+      touch "$stamp"
+      ok+=("$d")
+    else
+      echo "  !! dep build failed: $d (log: $logf)" >&2
+      tail -15 "$logf" | sed 's/^/     /' >&2
+      DEPS_FAILED+=("$d")
     fi
-    deps_sanitize_pc
-    touch "$stamp"
   done
+  DEPS_ENABLED=("${ok[@]}")
+  if [[ ${#DEPS_FAILED[@]} -gt 0 ]]; then log "[$1] failed deps (skipped): ${DEPS_FAILED[*]}"; fi
 }

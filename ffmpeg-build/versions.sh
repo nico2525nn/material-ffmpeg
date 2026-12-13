@@ -41,8 +41,31 @@ DEPS_SOURCES=(
   # フィルタ (GPL)
   "vidstab    https://github.com/georgmartius/vid.stab/archive/refs/tags/v1.1.2.tar.gz 96db34d48a9e3aa13736a48744b56dfb76731ac9bb5193c716de8534c9fd709d"
   "rubberband https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2 af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9"
+  # 第 3 弾: FFmpeg の外部コーデック・フィルタを網羅
+  "aom         https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz 12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04"
+  "vvenc       https://github.com/fraunhoferhhi/vvenc/archive/refs/tags/v1.14.0.tar.gz dd43d061d59dbc0d9b9ae5b99cb40672877dd811646228938f065798939ee174"
+  "kvazaar     https://github.com/ultravideo/kvazaar/releases/download/v2.3.2/kvazaar-2.3.2.tar.xz 35e506a6d2be9ae343f17787eb80fa214492b276e9c88b6e93749050ae380070"
+  "xvid        https://downloads.xvid.com/downloads/xvidcore-1.3.7.tar.bz2 aeeaae952d4db395249839a3bd03841d6844843f5a4f84c271ff88f7aa1acff7"
+  "theora      https://downloads.xiph.org/releases/theora/libtheora-1.2.0.tar.xz ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec"
+  "openjpeg    https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a"
+  "speex       https://downloads.xiph.org/releases/speex/speex-1.2.1.tar.gz 4b44d4f2b38a370a2d98a78329fefc56a0cf93d1c1be70029217baae6628feea"
+  "opencoreamr https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz 483eb4061088e2b34b358e47540b5d495a96cd468e361050fae615b1809dc4a1"
+  "voamrwbenc  https://downloads.sourceforge.net/project/opencore-amr/vo-amrwbenc/vo-amrwbenc-0.1.3.tar.gz 5652b391e0f0e296417b841b02987d3fd33e6c0af342c69542cbb016a71d9d4e"
+  "lc3         https://github.com/google/liblc3/archive/refs/tags/v1.1.3.tar.gz 276752ff54ce6a77d54ec133397b9d7e71f90caf3d9afa32d8b0e891b8ecb8af"
+  "aribcaption https://github.com/xqq/libaribcaption/archive/refs/tags/v1.1.2.tar.gz 649b50bde99272b97c66af2a8400163e2f84eae072d252daa26baaaf0866a1c2"
+  "snappy      https://github.com/google/snappy/archive/refs/tags/1.3.1.tar.gz 893f708a0bf4b5529d555ffcee390e940e932fcf90261f682604475a76cd0247"
+  "lcms2       https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz 18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9"
+  "vmaf        https://github.com/Netflix/vmaf/archive/refs/tags/v3.2.1.tar.gz 5df7386911bc15fd1ca783132528748d219768ae4fc5f8e0b61184f041648092"
+  "mysofa      https://github.com/hoene/libmysofa/archive/refs/tags/v1.3.5.tar.gz f29508c335c83d8703f943ffc9ca783ac39aca84e851357f13a55af0f8143137"
+  "chromaprint https://github.com/acoustid/chromaprint/releases/download/v1.6.2/chromaprint-1.6.2.tar.gz d54ada62c16b2db396d3251ec54fc7a58909c163131a1cfcf7fa6407dbc14360"
+  "qrencode    https://github.com/fukuchi/libqrencode/archive/refs/tags/v4.1.1.tar.gz 5385bc1b8c2f20f3b91d258bf8ccc8cf62023935df2d2676b5b67049f31a049c"
+  "quirc       https://github.com/dlbeer/quirc/archive/refs/tags/v1.2.tar.gz 73c12ea33d337ec38fb81218c7674f57dba7ec0570bddd5c7f7a977c0deb64c5"
+  "gme         https://github.com/libgme/game-music-emu/releases/download/0.6.6/libgme-0.6.6-src.tar.gz e24407e28b0f9cff49fe725c9b5f71c0d6afd85176e907a3413188dc8dc142b7"
+  "libbluray   https://download.videolan.org/pub/videolan/libbluray/1.5.0/libbluray-1.5.0.tar.xz f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2"
 )
 # ビルド順 (依存関係順)。gpl フレーバーのみのものは DEPS_GPL_ONLY に入れる
 DEPS_ORDER=(ogg vorbis opus lame libwebp soxr zimg libvpx dav1d svtav1 x264 x265
-            expat freetype fribidi harfbuzz fontconfig libunibreak libass libxml2 openssl srt vidstab rubberband)
-DEPS_GPL_ONLY=(x264 x265 vidstab rubberband)
+            expat freetype fribidi harfbuzz fontconfig libunibreak libass libxml2 openssl srt vidstab rubberband
+            aom vvenc kvazaar xvid theora openjpeg speex opencoreamr voamrwbenc lc3 aribcaption snappy
+            lcms2 vmaf mysofa chromaprint qrencode quirc gme libbluray)
+DEPS_GPL_ONLY=(x264 x265 vidstab rubberband xvid)

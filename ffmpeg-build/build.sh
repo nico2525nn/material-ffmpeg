@@ -95,7 +95,8 @@ build_abi() {
     local d flag
     for d in "${DEPS_ENABLED[@]}"; do
       flag="$(dep_ffmpeg_flag "$d")"
-      [[ -n "$flag" ]] && extra_conf+=("$flag")
+      # shellcheck disable=SC2206
+      [[ -n "$flag" ]] && extra_conf+=($flag)
     done
   fi
   # 外部ライブラリの環境変数 (CC 等) を FFmpeg の configure に持ち込まない
@@ -167,7 +168,7 @@ package() {
   cp -r "$build/install/include" "$out/include"
   cp "$build/install/lib/"*.a "$out/lib/"
   # 外部ライブラリの静的ライブラリ (pthread / rt の空スタブは除く)
-  find "$deps_prefix/lib" -maxdepth 1 -name '*.a' ! -name libpthread.a ! -name librt.a \
+  find "$deps_prefix/lib" -maxdepth 1 -name '*.a' ! -name libpthread.a ! -name librt.a ! -name libstdc++.a \
     -exec cp {} "$out/lib/" \;
 
   for tool in ffmpeg ffprobe; do

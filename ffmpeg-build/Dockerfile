@@ -6,7 +6,7 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl git xz-utils bzip2 unzip file \
       pkg-config cmake ninja-build nasm python3-pip \
-      autoconf automake libtool gperf gettext autopoint python3 \
+      autoconf automake libtool gperf gettext autopoint python3 xxd \
  && rm -rf /var/lib/apt/lists/*
 
 # fontconfig 2.18 などは新しい meson を要求するので pip で入れる (Ubuntu 24.04 の meson は 1.3)
