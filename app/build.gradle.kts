@@ -8,18 +8,26 @@ plugins {
 val abis = providers.gradleProperty("mff.abis").orNull?.split(",") ?: listOf("arm64-v8a", "x86_64")
 
 // リリース署名: リポジトリ直下の keystore.properties (git には入れない) か、環境変数 MFF_* から読む。
-// どちらも無ければ未署名の APK を出す (署名は配布する人が行う)。
-//   storeFile=/path/to/release.jks   (MFF_KEYSTORE_FILE)
-//   storePassword=…                   (MFF_KEYSTORE_PASSWORD)
-//   keyAlias=…                        (MFF_KEY_ALIAS)
-//   keyPassword=…                     (MFF_KEY_PASSWORD)
+// どちらも無ければ未署名の APK を出す。鍵とパスワードはリポジトリの外に置く。
+//   storeFile=~/.android/keystores/material-ffmpeg-release.jks             (MFF_KEYSTORE_FILE。~ は家ディレクトリ)
+//   storePasswordFile=~/.android/keystores/material-ffmpeg-release.password (MFF_KEYSTORE_PASSWORD_FILE)
+//     またはパスワードそのもの storePassword=…                             (MFF_KEYSTORE_PASSWORD)
+//   keyAlias=material-ffmpeg     (MFF_KEY_ALIAS。省略時は material-ffmpeg)
+//   keyPassword=…                (MFF_KEY_PASSWORD。省略時はストアのパスワードと同じ)
 val keystoreProps = Properties().apply {
     providers.fileContents(rootProject.layout.projectDirectory.file("keystore.properties")).asText.orNull
         ?.let { load(it.reader()) }
 }
 fun signingValue(key: String, env: String): String? =
-    keystoreProps.getProperty(key) ?: providers.environmentVariable(env).orNull
-val releaseStoreFile = signingValue("storeFile", "MFF_KEYSTORE_FILE")
+    keystoreProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() } ?: providers.environmentVariable(env).orNull
+fun signingPath(key: String, env: String): File? =
+    signingValue(key, env)?.replaceFirst(Regex("^~(?=/|$)"), System.getProperty("user.home"))?.let { rootProject.file(it) }
+val releaseStoreFile = signingPath("storeFile", "MFF_KEYSTORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "MFF_KEYSTORE_PASSWORD")
+    ?: signingPath("storePasswordFile", "MFF_KEYSTORE_PASSWORD_FILE")?.let { f ->
+        providers.fileContents(rootProject.layout.projectDirectory.file(f.absolutePath)).asText.orNull?.trim()
+            ?: error("storePasswordFile が読めません: $f")
+    }
 
 android {
     namespace = "dev.materialffmpeg.app"
@@ -51,10 +59,13 @@ android {
     signingConfigs {
         if (releaseStoreFile != null) {
             create("release") {
-                storeFile = rootProject.file(releaseStoreFile)
-                storePassword = signingValue("storePassword", "MFF_KEYSTORE_PASSWORD")
-                keyAlias = signingValue("keyAlias", "MFF_KEY_ALIAS")
-                keyPassword = signingValue("keyPassword", "MFF_KEY_PASSWORD")
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = signingValue("keyAlias", "MFF_KEY_ALIAS") ?: "material-ffmpeg"
+                keyPassword = signingValue("keyPassword", "MFF_KEY_PASSWORD") ?: releaseStorePassword
+                // v3 は将来の鍵ローテーションのため (minSdk 29 なので v1 は不要)
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }

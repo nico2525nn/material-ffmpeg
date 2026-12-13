@@ -13,3 +13,6 @@ native/prebuilt/
 keystore.properties
 *.jks
 *.keystore
+
+# エージェント向けの手元メモ (公開しない)
+AGENTS.md
