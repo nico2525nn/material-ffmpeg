@@ -99,7 +99,7 @@
 - **プリセット → コマンドの可視化**: どのプリセットも、生成したコマンドを常にプレビューして編集できる。「コマンドとして開く」で上級者モードに移れる。
 - **実行時の能力検出**: `-encoders / -decoders / -filters / -muxers / -hwaccels / -buildconf` の結果をキャッシュし、補完候補や UI の選択肢をビルド構成から動的に作る (ハードコードしない)。
 - **ライブラリ構成 (GPL フル版)**:
-  x264, x265, SVT-AV1, dav1d, libvpx, libopus, libvorbis, lame, libwebp, zimg, soxr, libass + freetype + harfbuzz + fribidi + fontconfig (字幕焼き込み・drawtext)、libxml2 (DASH)、OpenSSL 3 (`--enable-version3`)、libsrt、vid.stab、rubberband。必要なら whisper (FFmpeg 8 以降の字幕自動生成)。
+  外部ライブラリ 44 本。x264, x265, SVT-AV1, libaom, VVenC, Kvazaar, Xvid, dav1d, libvpx, libtheora, OpenJPEG, libwebp, libopus, libvorbis, lame, Speex, opencore-amr, vo-amrwbenc, liblc3, zimg, soxr, libass + freetype + harfbuzz + fribidi + fontconfig (字幕焼き込み・drawtext)、libaribcaption (ARIB 字幕)、libxml2 (DASH)、OpenSSL 3 (`--enable-version3`)、libsrt、libbluray、libgme、vid.stab、rubberband、libvmaf、lcms2、libmysofa、chromaprint、qrencode / quirc、snappy。一覧と版は `ffmpeg-build/versions.sh` と `THIRD_PARTY_NOTICES.txt`。
   **libfdk-aac は nonfree で再配布できないので入れない** (FFmpeg 内蔵の aac エンコーダを使う。9.1 で改善されている)。
 - **フォント**: fontconfig から `/system/fonts` とアプリ内の `files/fonts` (ユーザーが追加したフォント) が見えるように、起動時に fonts.conf を生成する。日本語は Noto Sans CJK へ自動でフォールバックする (実機確認済み)。
 - **content:// の注意点** (実機確認済み):
@@ -112,45 +112,69 @@
 
 ## 4. UI 設計 (Material 3 Expressive)
 
-**方針: 「3 タップで処理開始、詳細は折りたたむ」**
+**方針: 画面は 1 つの縦スクロールで「入力 → 出力の設定 → 生成されたコマンド → 実行」。** 設定画面・履歴・ナビゲーションバーは置かない。
+初心者向けの「処理を選ぶだけ」の UI ではなく、**ffmpeg のコマンドを GUI で組み立てる上級者向けのコマンドビルダー**とする。GUI で作れないことは、生成したコマンドをそのまま編集して実行すればよい (CLI と完全互換)。
 
-| 画面 | 内容 | 使う M3E 部品 |
+### 4.1 画面
+
+| 画面 / 状態 | 内容 | 使う M3E 部品 |
 |---|---|---|
-| Home | 大きな「ファイルを選ぶ」ボタン、最近のジョブ、共有インテント (ACTION_SEND / SEND_MULTIPLE) からの起動 | 大型 FAB、形が変わる (morph) ボタン |
-| プリセット選択 | 変換 / 圧縮 (目標サイズ・画質) / トリム / 音声抽出 / リサイズ / GIF・WebP / 結合 / 字幕焼き込み / 速度変更 / 回転 | カードグリッド、`ButtonGroup` (コーデック・画質の切り替え) |
-| プリセット詳細 | 主要なパラメータだけ表示。「詳細設定」は展開式。下部にコマンドプレビュー | `SplitButton` (「開始 ▾ キューに追加」)、Slider |
-| コマンドエディタ | ハイライト・補完 (能力検出の結果から)・テンプレート保存 | `FloatingToolbar` (入力挿入・出力挿入・実行) |
-| ジョブ | 進捗・速度・fps・ETA・ログ表示・キャンセル | 波形 `LinearWavyProgressIndicator`、`LoadingIndicator` |
-| メディア情報 | ffprobe JSON をストリームごとのカードで表示 | List / Card |
-| 設定 | HW 優先、既定の出力先、並列数、テーマ、ライセンス表示 | — |
+| 入力なし | 「入力を選ぶ」ボタンだけ。他のアプリからの共有 (`ACTION_SEND`) と「開く」(`ACTION_VIEW`) でも入れる | Medium サイズの `Button` (押すと形が変わる `ButtonDefaults.shapes()`) |
+| 入力 | ffprobe で読んだファイル名・サイズ・長さ・各ストリーム (解像度・fps・コーデック・ビット深度・音声のチャンネル) | `LoadingIndicator` (読み込み中) |
+| 出力 | コンテナ (MP4 / MKV / WebM / MOV / M4A / MP3 / Opus / FLAC / WAV)、追加オプション (任意の引数を出力の直前に足す) | ドロップダウンの行 |
+| 映像 | コピー / コーデック (H.264 / HEVC / AV1 / VP9) / その他のエンコーダ / なし。コーデックを選ぶと HW・SW のエンコーダ、preset、レート制御 (CRF / CQ / VBR / CBR)、品質かビットレート、解像度、fps、10bit、エンコーダ固有のオプション | 〃、`Switch` |
+| 音声 | コピー / AAC・Opus・MP3・FLAC など / その他のエンコーダ / なし。ビットレート、チャンネル、サンプルレート、エンコーダ固有のオプション | 〃 |
+| 範囲 | 開始 (`-ss`) と終了 (`-to`) | テキスト入力 |
+| コマンド | 設定から生成した `ffmpeg …` (`{in}` / `{out.拡張子}` 付き) をそのまま表示。「コピー」「編集して実行」 | — |
+| 実行バー (下端) | 実行できない理由 (あれば) と「実行」。実行中は進捗率・速度・残り時間・使っているエンコーダ (HW / SW)・キャンセル | `LinearWavyProgressIndicator` |
+| 完了 / 失敗 | 完了: サイズの変化と所要時間、「共有」「開く」。失敗: ログの末尾。HW エンコーダで失敗した時は「SW で再実行」を出す | カード |
+| コマンド画面 | 右上のアイコンから開く。任意の `ffmpeg` / `ffprobe` コマンドを実行してログを全部見られる。`{in}` = 選んだ入力、`{out.拡張子}` = 出力 (成功したら `Download/MaterialFFmpeg` に保存) | — |
+| ライセンス | 右上のメニュー (︙) から開く。同梱ソフトウェアとライセンス本文 (`THIRD_PARTY_NOTICES.txt`) を表示 | — |
 
-- `MaterialExpressiveTheme` + ダイナミックカラー (`dynamicColorScheme`) + `MotionScheme.expressive()`
-- ナビゲーションは Navigation 3、`NavigationSuiteScaffold` で折りたたみ端末・タブレットに対応、予測型「戻る」に対応
-- 既定の出力先は **MediaStore** (Movies / Music / Pictures を自動で振り分け、処理中は `IS_PENDING=1`)。毎回ピッカーを出さない。任意のフォルダを選ぶ場合は SAF ツリーの永続権限を使う
+- `MaterialExpressiveTheme` + ダイナミックカラー (Android 12+) + `MotionScheme.expressive()`
+- 保存先は MediaStore (`Movies/MaterialFFmpeg`、`Music/MaterialFFmpeg`)。作成時は `IS_PENDING=1` で、成功したら公開、失敗・キャンセルしたら削除する
+- ジョブは `Application` が持つ `JobRunner` が 1 つずつ実行し、画面の再生成をまたいで続く。画面が見えている間はエンジンのプロセスを事前に起動しておく (`EngineClient.prewarm`、起動の約 1 秒を隠す)
+- minSdk は 29 (Android 10)。MediaStore の `RELATIVE_PATH` と `MediaCodecInfo.isHardwareAccelerated` を前提にできる
 
----
+### 4.2 全エンコーダの選択と AVOption フォーム
+
+GUI の選択肢はハードコードせず、**ビルドに入っている ffmpeg 自身に聞いて作る** (`core/preset` の `FfmpegHelp`)。
+
+- 「その他のエンコーダ…」: `ffmpeg -encoders` の一覧 (映像 115 / 音声 82 / 字幕 11、検索つき) から任意のエンコーダを選べる。選ぶと `-c:v 名前` になり、解像度・fps・ビットレートなど共通の項目だけ GUI で設定する
+- エンコーダ固有のオプション: `ffmpeg -h encoder=名前` の AVOption (型・既定値・範囲・名前付き定数) を読んで、選んだオプションだけをフォームで設定する。定数があれば選択肢、bool はスイッチ、数値は範囲つきの入力。設定したものだけが `-名前 値` としてコマンドに入る
+- どちらの結果も、アプリの更新 (`lastUpdateTime`) まで `files/ffhelp/` に保存する (2 回目以降はエンジンを起動しない)
+
+### 4.3 HW エンコーダの能力カタログと自己診断
+
+MediaCodec の HW エンコーダは端末ごとに「申告と実際」が食い違うので、**申告と実測の両方**で判断する (`app` の `HwEncoderCatalog`)。
+
+1. **能力カタログ**: `MediaCodecList` から、HW 実装 (`isHardwareAccelerated` かつ `!isSoftwareOnly`、エイリアスと `c2.android.*` / `OMX.google.*` は除く) の H.264 / HEVC / AV1 / VP9 エンコーダを集め、レート制御 (VBR / CBR / CQ)・HEVC の Main10・対応サイズ・ビットレート上限を読む。ソフトウェア実装は FFmpeg から使うと空出力やハングになるので最初から除外する
+2. **自己診断**: アプリが前面に来た時、まだ試していない組み合わせ (実装 × レート制御、HEVC は 10bit も) を、`testsrc2` の 720p を 1 秒ずつ実際にエンコードして確かめる (`-codec_name` で実装を固定、10 秒応答がなければ失敗扱い)。診断中は映像の欄に「HW エンコーダを診断中…」と出る
+3. 結果は `SharedPreferences` に保存し、`Build.FINGERPRINT` が変わったら (OS 更新でドライバが変わりうるので) 捨てて診断し直す
+4. UI には**入力の解像度で使えて、診断で失敗していない**組み合わせだけを出す。例: Xperia 5 III の HEVC は CQ を申告するが FFmpeg からは失敗するので、レート制御の選択肢から CQ が消える。診断前は申告だけで出し、診断で成功したものを優先する
+5. それでも実行時に HW エンコーダが失敗・ハングした場合 (15 秒進捗がない) は打ち切り、「SW で再実行」を提案する (自動では切り替えない。何で実行したかを利用者が把握できるように)
+
+instrumentation テスト `HwDiagnosticsTest` (画面を使わない) で、実機の自己診断とエンコーダ一覧の取得を確かめられる。
 
 ## 5. モジュール構成
 
 ```
 material-ffmpeg/
-├─ app/                    # Compose UI, Navigation3, ViewModel
+├─ app/                    # Compose UI, MainViewModel, JobRunner, HwEncoderCatalog, MediaStore 出力
 ├─ core/
-│  ├─ model/               # FfmpegInvocation, Job, MediaInfo (純Kotlin)
-│  ├─ preset/              # PresetEngine: プリセット→argv, stream copy判定 (純Kotlin, JVMテスト)
-│  ├─ command/             # トークナイザ, プレースホルダ解決, 補完
-│  ├─ data/                # Room (ジョブ履歴/テンプレート), DataStore (設定)
-│  ├─ engine-api/          # AIDL + Parcelable
-│  └─ engine/              # EngineService(:engine), JobRunner, JNI Kotlin側
+│  ├─ preset/              # 出力設定 → argv (CommandBuilder)、ffprobe JSON、-encoders / -h の解析 (純 Kotlin, JVM テスト)
+│  ├─ command/             # コマンド文字列のトークナイザと逆変換 (純 Kotlin, JVM テスト)
+│  └─ engine/              # EngineService (:engine)、AIDL、JNI の Kotlin 側、進捗と停止検知
 ├─ native/
-│  ├─ bridge/              # CMake: fftools(ffmpeg/ffprobe)を関数化 + JNI + log/progress
-│  └─ prebuilt/<abi>/      # ビルド済み FFmpeg と外部ライブラリの .so
-├─ ffmpeg-build/           # Dockerfile + スクリプト (NDK r28+, lgpl / gpl フレーバー)
+│  ├─ bridge/              # CMake: fftools (ffmpeg / ffprobe) を関数化 + JNI → libmffengine.so
+│  └─ prebuilt/<abi>/      # ビルド済み FFmpeg と外部ライブラリの静的ライブラリ (コミットしない)
+├─ ffmpeg-build/           # Dockerfile + スクリプト (NDK r30, lgpl / gpl フレーバー)
+├─ scripts/                # 開発用スクリプト、THIRD_PARTY_NOTICES の生成
 └─ docs/
 ```
 
-- 技術スタック: Kotlin 2.x、Compose BOM (Material3 1.5.0)、Navigation 3、Room、DataStore、kotlinx.serialization、Coroutines/Flow。DI は小規模なので**手動 DI** (簡素さを優先)。
-- SDK: `minSdk 26`、`targetSdk` / `compileSdk` は最新 (Android 18 世代) に追従。
+- 技術スタック: Kotlin 2.5、Compose BOM (Material3 1.5)、kotlinx.serialization (JSON ツリー API)、Coroutines/Flow。DI は小規模なので**手動 DI** (簡素さを優先)。Navigation / Room / DataStore は今のところ使っていない (画面の切り替えは 3 つだけ、保存するのは自己診断の結果とヘルプのキャッシュだけ)。
+- SDK: `minSdk 29`、`targetSdk` / `compileSdk` は 37.1 (最新に追従)。
 
 ---
 
@@ -178,8 +202,11 @@ interface IJobCallback {
 
 ## 7. ライセンス・配布
 
-- x264 / x265 などを含む **GPL フル版が「完全互換」の前提**になる → アプリは **GPLv3 のオープンソース**として公開するのが一番すっきりする (OpenSSL 3 と組み合わせるため `--enable-version3`)。
-- アプリ内に FFmpeg と各ライブラリのライセンス、ソース入手先を表示する。
+- x264 / x265 などを含む **GPL フル版が「完全互換」の前提**になる → アプリは **GPLv3 のオープンソース**として公開する (OpenSSL 3 / opencore-amr などの Apache-2.0 と組み合わせるため `--enable-version3`)。
+- `--enable-nonfree` は使わない (libfdk-aac は入れない)。
+- 同梱ソフトウェアの一覧 (名前・版・ライセンス・入手元)、著作権表示とライセンス本文はリポジトリ直下の `THIRD_PARTY_NOTICES.txt`。`scripts/gen-third-party-notices.py` がビルドで展開したソースから生成し、`ffmpeg-build/versions.sh` と版が食い違うと失敗する。アプリにはビルド時に assets としてコピーし、メニューの「ライセンス」で読める。
+- リリース APK は ABI 別 (`arm64-v8a` / `x86_64`) と universal。R8 で縮小し、署名は `keystore.properties` か環境変数から読む (無ければ未署名)。
+- ビルド環境のパスがバイナリに残らないことを確認済み (FFmpeg はコンテナ内の `/work`、`-ffile-prefix-map` で置換)。
 - H.264 / HEVC の特許は地域によってリスクがある (個人配布や OSS ではほぼ問題にならないが、念のため記載しておく)。
 
 ---
@@ -194,6 +221,8 @@ interface IJobCallback {
 | 3 | `core/preset`: 主要プリセット、ffprobe 情報、stream copy 判定、MediaCodec と自動フォールバック | プリセット 6 種以上が実機で動く |
 | 4 | GPL フル構成、フォントと字幕、共有インテント、キュー、履歴とテンプレート | ゴールデンテストが通る |
 | 5 | アダプティブ UI、ベンチマーク (SW と HW の比較、温度)、ライセンス画面、リリース | Play / F-Droid に出せる品質 |
+
+**v0.1.0 の時点**: Phase 0〜3 と、Phase 4 の GPL フル構成・フォントと字幕・共有インテント、Phase 5 のライセンス画面とリリースビルドまで。キュー・履歴・テンプレート・アダプティブ UI・ゴールデンテストは未着手。
 
 ## 8.5 実測結果: ハードウェアエンコード (2026-12-12, Xperia 5 III / SOG05, Snapdragon 888, Android 13)
 
@@ -265,6 +294,6 @@ FFmpeg 9.1 をアプリ内 (`:engine` プロセス、JNI) で実行。素材は 
 ## 9. 主なリスク
 
 - **MediaCodec エンコーダの端末差** (解像度アライン、ビットレートモード、色空間): 自動フォールバックと端末ごとの結果キャッシュで対応する。
-- **APK サイズ** (GPL フル版の arm64 で数十 MB): AAB の ABI 分割、使わない muxer / filter は無効化しない (互換性を優先)。
+- **APK サイズ** (v0.1.0 で arm64-v8a 約 62 MB、x86_64 約 87 MB。`.so` は 16 KB アラインのため非圧縮で格納): ABI 別 APK で配る。使わない muxer / filter は無効化しない (互換性を優先)。
 - **FFmpeg の更新への追従**: fftools へのパッチを小さく保ち、パッチファイルとして管理する。
 - **6 時間 / 24 時間の FGS 上限**: 長時間エンコードは中断して再開できるようにする (セグメント単位でエンコードして最後に結合する方式は将来検討)。

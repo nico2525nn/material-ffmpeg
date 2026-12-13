@@ -35,14 +35,29 @@ FFmpeg を Android 向けにビルドし、アプリ (`native/bridge`) がリン
 | srt 1.5.7 | SRT プロトコル | MPL 2.0 |
 | vid.stab 1.1.2 | 手ぶれ補正 (vidstabdetect / vidstabtransform) | GPL |
 | rubberband 4.0.0 | 音程を保った速度変更 (rubberband) | GPL |
+| libaom 3.15.3 / VVenC 1.14.0 / Kvazaar 2.3.2 / Xvid 1.3.7 | AV1 (参照実装) / H.266 / HEVC / MPEG-4 Part 2 のエンコード | BSD / BSD (Clear) / BSD / GPL |
+| libtheora 1.2.0 / OpenJPEG 2.5.4 | Theora / JPEG 2000 | BSD / BSD |
+| Speex 1.2.1 / opencore-amr 0.1.6 / vo-amrwbenc 0.1.3 / liblc3 1.1.3 | 音声 (Speex / AMR-NB・WB / AMR-WB エンコード / LC3) | BSD / Apache 2.0 / Apache 2.0 / Apache 2.0 |
+| libaribcaption 1.1.2 | ARIB STD-B24 字幕 (日本の放送) | MIT |
+| libbluray 1.5.0 / libgme 0.6.6 | Blu-ray の入力 / ゲーム音楽 | LGPL / LGPL |
+| libvmaf 3.2.1 / lcms2 2.20 / libmysofa 1.3.5 | VMAF 画質評価 / ICC プロファイル / HRTF (sofalizer) | BSD+Patent / MIT / BSD |
+| chromaprint 1.6.2 / libqrencode 4.1.1 / quirc 1.2 / snappy 1.3.1 | 音声指紋 / QR コードの生成・読み取り / HAP | MIT / LGPL / ISC / BSD |
+
+正確なライセンスと本文はリポジトリ直下の `THIRD_PARTY_NOTICES.txt` (`scripts/gen-third-party-notices.py` で生成)。依存を追加・更新したら、このスクリプトの `DEPS` も直して再生成する (版が `versions.sh` と食い違うと失敗する)。
+libfdk-aac など nonfree のライブラリは入れない (`--enable-nonfree` を使わない)。
+1 つの依存のビルドが失敗しても全体は止めず、それ抜きで FFmpeg をビルドして最後に一覧を出す (`BUILDINFO` の `deps=` で確認できる)。
 
 レシピ作成時に踏んだ問題:
 - x265 の aarch64 アセンブリは `add_custom_command` で clang++ を `--target` なしで呼ぶ → CMakeLists に `--target` を差し込む
 - x265.pc の `Libs.private` に `-l-l:libunwind.a` という壊れた指定が入る → 書き直す
 - bionic には libpthread / librt が無いのに `-lpthread` を要求するビルドがある → 空のスタブを置く
-- C++ の静的ライブラリ (x265, zimg, harfbuzz, srt, rubberband) を含むので、`libmffengine.so` は C++ のドライバでリンクする
+- C++ の静的ライブラリ (x265, zimg, harfbuzz, srt, rubberband, vvenc, snappy, chromaprint など) を含むので、`libmffengine.so` は C++ のドライバでリンクする
 - NDK の zlib には .pc が無い (freetype2.pc が `Requires: zlib`) → zlib.pc を用意する
 - fontconfig 2.18 は meson 1.11 以上が必要 → Docker イメージに pip で最新の meson を入れる
+- FFmpeg の configure は snappy / chromaprint で `-lstdc++` を直接要求する → 空のスタブを置く (実体は c++_static)
+- libaribcaption 同梱の `MD5_*` が OpenSSL (libcrypto) と衝突する → `llvm-objcopy --redefine-sym` で改名する
+- chromaprint は NDK のツールチェーンが探索先を sysroot に付け替えるので同梱の kissfft が見つからない → 直接指定する
+- quirc の Makefile は SDL / OpenCV のデモも前提にする → ライブラリ部分だけを直接コンパイルする
 - `link-libs.txt` が変わっても Gradle 側の CMake が設定をやり直さない → `CMAKE_CONFIGURE_DEPENDS` に登録する
 
 ## FFmpeg へのパッチ (`patches/ffmpeg/`)
@@ -80,4 +95,5 @@ FFmpeg を Android 向けにビルドし、アプリ (`native/bridge`) がリン
 ## TODO
 
 - LTO
-- 必要に応じて追加: libaom (AV1 の参照実装)、libjxl、openjpeg、libtheora、libbluray など
+- 必要に応じて追加: libjxl、whisper など
+- `versions.sh` の `ANDROID_API` (26) をアプリの minSdk (29) に揃える (次に FFmpeg を作り直す時)
