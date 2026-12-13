@@ -6,9 +6,9 @@ oneway interface IJobCallback {
 
     void onProgress(long frame, double fps, long outTimeUs, long totalSize, double speed, boolean end);
 
-    /** 進捗が idleMs ミリ秒進んでいない (ハングの可能性)。進まない間、stallTimeout ごとに繰り返し通知する */
+    /** No progress for idleMs milliseconds (possibly hung). Repeats every stallTimeout while stuck */
     void onStalled(long idleMs);
 
-    /** emptyOutput: 終了コードに関わらず、何もエンコードされなかった出力がある */
+    /** emptyOutput: some output got nothing encoded, whatever the exit code */
     void onFinished(int returnCode, boolean emptyOutput);
 }

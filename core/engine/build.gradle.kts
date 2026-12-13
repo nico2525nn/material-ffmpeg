@@ -13,7 +13,7 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         ndk { abiFilters += (providers.gradleProperty("mff.abis").orNull?.split(",") ?: listOf("arm64-v8a", "x86_64")) }
         externalNativeBuild {
-            // x265 / zimg など C++ の外部ライブラリがあるので libc++ を静的リンクする
+            // Link libc++ statically: some external libraries (x265, zimg, ...) are C++
             cmake { arguments += listOf("-DANDROID_STL=c++_static") }
         }
         consumerProguardFiles("consumer-rules.pro")

@@ -7,13 +7,13 @@ plugins {
 
 val abis = providers.gradleProperty("mff.abis").orNull?.split(",") ?: listOf("arm64-v8a", "x86_64")
 
-// リリース署名: リポジトリ直下の keystore.properties (git には入れない) か、環境変数 MFF_* から読む。
-// どちらも無ければ未署名の APK を出す。鍵とパスワードはリポジトリの外に置く。
-//   storeFile=~/.android/keystores/material-ffmpeg-release.jks             (MFF_KEYSTORE_FILE。~ は家ディレクトリ)
+// Release signing: read from keystore.properties in the repository root (never committed) or from MFF_*
+// environment variables. Without either, the APKs are left unsigned. Keep the key and password outside the repository.
+//   storeFile=~/.android/keystores/material-ffmpeg-release.jks             (MFF_KEYSTORE_FILE; ~ is the home directory)
 //   storePasswordFile=~/.android/keystores/material-ffmpeg-release.password (MFF_KEYSTORE_PASSWORD_FILE)
-//     またはパスワードそのもの storePassword=…                             (MFF_KEYSTORE_PASSWORD)
-//   keyAlias=material-ffmpeg     (MFF_KEY_ALIAS。省略時は material-ffmpeg)
-//   keyPassword=…                (MFF_KEY_PASSWORD。省略時はストアのパスワードと同じ)
+//     or the password itself: storePassword=…                             (MFF_KEYSTORE_PASSWORD)
+//   keyAlias=material-ffmpeg     (MFF_KEY_ALIAS; defaults to material-ffmpeg)
+//   keyPassword=…                (MFF_KEY_PASSWORD; defaults to the store password)
 val keystoreProps = Properties().apply {
     providers.fileContents(rootProject.layout.projectDirectory.file("keystore.properties")).asText.orNull
         ?.let { load(it.reader()) }
@@ -26,7 +26,7 @@ val releaseStoreFile = signingPath("storeFile", "MFF_KEYSTORE_FILE")
 val releaseStorePassword = signingValue("storePassword", "MFF_KEYSTORE_PASSWORD")
     ?: signingPath("storePasswordFile", "MFF_KEYSTORE_PASSWORD_FILE")?.let { f ->
         providers.fileContents(rootProject.layout.projectDirectory.file(f.absolutePath)).asText.orNull?.trim()
-            ?: error("storePasswordFile が読めません: $f")
+            ?: error("Cannot read storePasswordFile: $f")
     }
 
 android {
@@ -46,7 +46,7 @@ android {
         ndk { abiFilters += abis }
     }
 
-    // ABI 別の APK (app-<abi>-release.apk) と、全 ABI 入りの universal APK を出す
+    // Per-ABI APKs (app-<abi>-release.apk) plus a universal APK with every ABI
     splits {
         abi {
             isEnable = true
@@ -63,7 +63,7 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = signingValue("keyAlias", "MFF_KEY_ALIAS") ?: "material-ffmpeg"
                 keyPassword = signingValue("keyPassword", "MFF_KEY_PASSWORD") ?: releaseStorePassword
-                // v3 は将来の鍵ローテーションのため (minSdk 29 なので v1 は不要)
+                // v3 allows key rotation later (v1 is not needed with minSdk 29)
                 enableV2Signing = true
                 enableV3Signing = true
             }
@@ -90,7 +90,7 @@ android {
     }
 }
 
-// リポジトリ直下の THIRD_PARTY_NOTICES.txt をアプリの assets に入れる (ライセンス画面で表示する)
+// Put THIRD_PARTY_NOTICES.txt from the repository root into the app assets (shown on the licenses screen)
 abstract class CopyNotices : DefaultTask() {
     @get:InputFile abstract val notices: RegularFileProperty
     @get:OutputDirectory abstract val output: DirectoryProperty

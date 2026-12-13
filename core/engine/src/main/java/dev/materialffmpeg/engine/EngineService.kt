@@ -19,11 +19,11 @@ import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * :engine プロセスで FFmpeg を実行するサービス。
+ * Service that runs FFmpeg in the :engine process.
  *
- * - 1 プロセスにつき 1 ジョブだけ実行する。fftools はグローバル状態を持つので、
- *   ジョブが終わったらプロセスごと終了して状態をリセットする。
- * - ジョブ実行中はフォアグラウンドサービス + PARTIAL_WAKE_LOCK。
+ * - Runs only one job per process. fftools keeps global state, so the whole process
+ *   exits after a job to reset it.
+ * - While a job runs: foreground service + PARTIAL_WAKE_LOCK.
  */
 class EngineService : Service() {
 
@@ -45,7 +45,7 @@ class EngineService : Service() {
         return START_NOT_STICKY
     }
 
-    // Android 15+: mediaProcessing / dataSync の 6 時間上限に達した
+    // Android 15+: hit the 6-hour limit of mediaProcessing / dataSync
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "foreground service timeout (type=$fgsType), cancelling")
         cancel(graceful = true)
@@ -54,7 +54,7 @@ class EngineService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         if (used.get()) {
-            // fftools のグローバル状態を確実に捨てる
+            // Make sure the fftools global state is thrown away
             Process.killProcess(Process.myPid())
         }
     }
@@ -66,7 +66,7 @@ class EngineService : Service() {
             check(used.compareAndSet(false, true)) { ALREADY_USED }
             running.set(true)
             acquireWakeLock()
-            // FFmpeg の main はスタックを多めに使うことがあるので専用スレッドで実行する
+            // FFmpeg's main can use a lot of stack, so run it on a dedicated thread
             Thread(null, { runJob(tool, args, withProgress, stallTimeoutMs, callback) }, "mff-tool", 64L shl 20)
                 .start()
         }
@@ -100,7 +100,7 @@ class EngineService : Service() {
             },
             pump(err[0], "stderr") { line ->
                 if (!withProgress) watchdog.advance()
-                // 終了コードは 0 のまま、何もエンコードされないことがある (MediaCodec の不具合など)
+                // The exit code can stay 0 even though nothing was encoded (MediaCodec bugs, etc.)
                 if (line.contains("Output file is empty, nothing was encoded")) emptyOutput = true
                 safe { cb.onLog(LogStream.STDERR.id, line) }
             },
@@ -131,7 +131,7 @@ class EngineService : Service() {
             -1
         }
 
-        // pipe: プロトコルは fd を dup して使うので、元の fd はこちらで閉じる
+        // The pipe: protocol dups the fd, so close the original here
         FfmpegNative.nativeCloseStdio()
         progressWrite?.close()
         readers.forEach { it.join(READER_JOIN_MS) }
@@ -143,13 +143,13 @@ class EngineService : Service() {
         main.post {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            // onFinished (oneway) の配送後にプロセスを終了する。
-            // バインド中のクライアントがいても待たない (クライアントはプロセスの死亡を前提にしている)。
+            // Exit the process after onFinished (oneway) is delivered.
+            // Do not wait for bound clients (they expect the process to die).
             main.postDelayed({ Process.killProcess(Process.myPid()) }, EXIT_DELAY_MS)
         }
     }
 
-    /** パイプを読み、\n または \r 区切りの行ごとに [onLine] を呼ぶスレッドを起動する */
+    /** Starts a thread that reads the pipe and calls [onLine] for each line ended by \n or \r */
     private fun pump(read: ParcelFileDescriptor, name: String, onLine: (String) -> Unit): Thread =
         Thread({
             ParcelFileDescriptor.AutoCloseInputStream(read).use { input -> readLines(input, onLine) }
@@ -178,18 +178,17 @@ class EngineService : Service() {
 
     private fun startAsForeground() {
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "処理中のジョブ", NotificationManager.IMPORTANCE_LOW),
-            )
-        }
+        // Creating it again only updates the name (follows the current language)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, getString(R.string.mff_engine_channel), NotificationManager.IMPORTANCE_LOW),
+        )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("FFmpeg を実行中")
+            .setContentTitle(getString(R.string.mff_engine_running))
             .setOngoing(true)
             .setProgress(0, 0, true)
             .build()
-        // Android 15+ は mediaProcessing、それ未満は dataSync (minSdk 29 なので型付きの API を直接使う)
+        // mediaProcessing on Android 15+, dataSync below (minSdk 29, so the typed API is used directly)
         val type = if (Build.VERSION.SDK_INT >= 35) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
         } else {
@@ -211,7 +210,7 @@ class EngineService : Service() {
         wakeLock = null
     }
 
-    /** UI プロセスが先に死んでいても、ジョブ自体は最後まで走らせる */
+    /** Keep the job running to the end even if the UI process died first */
     private inline fun safe(block: () -> Unit) {
         try { block() } catch (e: Exception) { Log.w(TAG, "callback failed: $e") }
     }

@@ -1,8 +1,8 @@
 package dev.materialffmpeg.engine
 
 /**
- * `ffmpeg -progress` の key=value 出力をブロック単位で [Progress] に変換する。
- * ブロックは `progress=continue` または `progress=end` で終わる。
+ * Converts the key=value output of `ffmpeg -progress` into [Progress], one block at a time.
+ * A block ends with `progress=continue` or `progress=end`.
  */
 internal class ProgressParser(private val onBlock: (Progress) -> Unit) {
     private val values = HashMap<String, String>()
@@ -20,7 +20,7 @@ internal class ProgressParser(private val onBlock: (Progress) -> Unit) {
             Progress(
                 frame = values["frame"]?.toLongOrNull() ?: 0L,
                 fps = values["fps"]?.toDoubleOrNull() ?: 0.0,
-                // out_time_ms も実際はマイクロ秒 (FFmpeg の歴史的経緯)
+                // out_time_ms is actually microseconds too (a historical quirk of FFmpeg)
                 outTimeUs = (values["out_time_us"] ?: values["out_time_ms"])?.toLongOrNull() ?: 0L,
                 totalSize = values["total_size"]?.toLongOrNull() ?: 0L,
                 speed = values["speed"]?.removeSuffix("x")?.trim()?.toDoubleOrNull() ?: Double.NaN,

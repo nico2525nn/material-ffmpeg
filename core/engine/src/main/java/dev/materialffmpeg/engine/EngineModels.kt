@@ -14,13 +14,13 @@ enum class LogStream(internal val id: Int) {
     }
 }
 
-/** `-progress` の 1 ブロック分 */
+/** One `-progress` block */
 data class Progress(
     val frame: Long,
     val fps: Double,
     val outTimeUs: Long,
     val totalSize: Long,
-    /** 再生速度に対する倍率 (例: 2.5 = 等速の 2.5 倍)。不明なら NaN */
+    /** Speed relative to playback (e.g. 2.5 = 2.5x real time). NaN if unknown */
     val speed: Double,
     val end: Boolean,
 )
@@ -29,17 +29,17 @@ sealed interface EngineEvent {
     data class Log(val stream: LogStream, val line: String) : EngineEvent
     data class ProgressUpdate(val progress: Progress) : EngineEvent
 
-    /** 進捗が idleMs ミリ秒進んでいない (ハングの可能性)。止まっている間は繰り返し届く */
+    /** No progress for idleMs milliseconds (possibly hung). Repeats while stuck */
     data class Stalled(val idleMs: Long) : EngineEvent
 
     /**
-     * ツールが終了した。returnCode 0 = 成功、255 = キャンセル (SIGINT)。
-     * emptyOutput = true は、終了コードが 0 でも何もエンコードされなかった出力がある (失敗として扱うべき)。
+     * The tool exited. returnCode 0 = success, 255 = cancelled (SIGINT).
+     * emptyOutput = true means some output got nothing encoded even if the exit code is 0 (treat as failure).
      */
     data class Finished(val returnCode: Int, val emptyOutput: Boolean = false) : EngineEvent {
         val succeeded get() = returnCode == 0 && !emptyOutput
     }
 
-    /** エンジンプロセスが異常終了した (ネイティブクラッシュ / 強制キャンセル) */
+    /** The engine process died (native crash / forced cancel) */
     data object Crashed : EngineEvent
 }

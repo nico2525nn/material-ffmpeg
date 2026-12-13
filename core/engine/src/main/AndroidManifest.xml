@@ -2,16 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- Android 15+ は mediaProcessing、それ未満は dataSync で実行する -->
+    <!-- Runs as mediaProcessing on Android 15+, dataSync below -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- http(s) / rtmp / srt などのネットワーク入出力 (FFmpeg 互換のため) -->
+    <!-- Network input/output such as http(s) / rtmp / srt (for FFmpeg compatibility) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application>
-        <!-- FFmpeg は専用プロセスで実行する (クラッシュを UI から隔離し、1 プロセス 1 ジョブ) -->
+        <!-- FFmpeg runs in its own process (isolates crashes from the UI; one job per process) -->
         <service
             android:name=".EngineService"
             android:exported="false"

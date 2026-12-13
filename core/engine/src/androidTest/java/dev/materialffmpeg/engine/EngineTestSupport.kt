@@ -11,7 +11,7 @@ internal const val TAG = "MffDev"
 
 internal val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-/** `{cache}` `{files}` を展開してコマンドを分解する */
+/** Expands `{cache}` `{files}` and splits the command */
 internal fun parse(command: String): Pair<Tool, List<String>> {
     val expanded = command
         .replace("{cache}", context.cacheDir.absolutePath)
@@ -33,7 +33,7 @@ internal data class RunResult(
     val lastProgress get() = events.filterIsInstance<EngineEvent.ProgressUpdate>().lastOrNull()?.progress
 }
 
-/** 画面を出さずに (foreground = false) 実行し、ログは logcat の MffDev タグにも流す */
+/** Runs headlessly (foreground = false) and also writes the log to logcat with the MffDev tag */
 internal suspend fun run(command: String, stallTimeoutMs: Long = 0): RunResult {
     val (tool, args) = parse(command)
     Log.i(TAG, "RUN $tool $args")

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mff_engine_channel">Running jobs</string>
+    <string name="mff_engine_running">Running FFmpeg</string>
+</resources>

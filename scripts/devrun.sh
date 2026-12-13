@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 開発用: 接続中の端末で ffmpeg / ffprobe コマンドを「画面を出さずに」実行し、ログを表示する。
-# instrumentation で動かすので、端末で他のアプリを使っていても邪魔しない (画面ロック中でも動く)。
+# For development: runs an ffmpeg / ffprobe command on the connected device headlessly and prints the log.
+# It runs through instrumentation, so it does not disturb other apps in use (it even works while the screen is locked).
 #
 #   scripts/devrun.sh "ffmpeg -f lavfi -i testsrc2 -t 5 {cache}/out.mp4"
-#   scripts/devrun.sh --install "ffmpeg -version"   # テスト APK をビルドして入れ直してから実行
+#   scripts/devrun.sh --install "ffmpeg -version"   # rebuild and reinstall the test APK first
 #
-# {cache} / {files} はテスト APK のキャッシュ / ファイルディレクトリに置き換わる。
-# 端末は ANDROID_SERIAL で指定する。
+# {cache} / {files} are replaced with the cache / files directory of the test APK.
+# Choose the device with ANDROID_SERIAL.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG=dev.materialffmpeg.engine.test
@@ -20,7 +20,7 @@ fi
 cmd="$1"
 
 adb logcat -c
-# am instrument の引数は端末側のシェルで再解釈されるので、シングルクォートで包む
+# am instrument arguments are re-parsed by the shell on the device, so wrap them in single quotes
 quoted="'${cmd//\'/\'\\\'\'}'"
 adb shell am instrument -w -e class dev.materialffmpeg.engine.DevRunTest -e cmd "$quoted" "$RUNNER" > /dev/null || true
 adb logcat -d -s MffDev:I MffEngine:* AndroidRuntime:E DEBUG:* | sed -E 's/^[0-9-]+ [0-9:.]+ +[0-9]+ +[0-9]+ //'

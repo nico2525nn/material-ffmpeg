@@ -55,7 +55,7 @@ class CommandBuilderTest {
     @Test fun missingHardwareEncoderIsAProblem() {
         val e = CommandBuilder.defaultEncode(VideoEncoder.H264_MEDIACODEC, probe().video!!)
         val r = build(OutputSettings(Container.MP4, e, AudioSettings.Copy))
-        assertTrue(r.problems.single().contains("HW エンコーダがありません"))
+        assertTrue(r.problems.single() is Problem.NoHardwareEncoder)
     }
 
     @Test fun x264CrfWithPresetScaleAndFps() {
@@ -70,7 +70,7 @@ class CommandBuilderTest {
         val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX265, info.video!!).copy(tenBit = true)
         val args = build(OutputSettings(Container.MKV, e, AudioSettings.Copy), info).args
         assertEquals("format=yuv420p10le", args[args.indexOf("-vf") + 1])
-        // SW エンコーダは色情報を自動で引き継ぐので明示しない
+        // SW encoders inherit color info automatically, so it is not set explicitly
         assertFalse(args.contains("-color_trc"))
     }
 

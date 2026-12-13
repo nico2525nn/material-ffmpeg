@@ -5,14 +5,14 @@ import android.system.Os
 import java.io.File
 
 /**
- * FFmpeg が使う外部ライブラリ (fontconfig / OpenSSL) のための実行環境を用意する。
- * :engine プロセスでツールを実行する前に 1 回呼ぶ。
+ * Prepares the runtime environment for the external libraries FFmpeg uses (fontconfig / OpenSSL).
+ * Call once in the :engine process before running a tool.
  */
 internal object NativeEnvironment {
 
     /**
-     * Android の CA 証明書ストア。ファイル名が OpenSSL 0.9 系の古いハッシュ形式なので、
-     * 今の OpenSSL の CApath (SSL_CERT_DIR) では引けない → 1 つの PEM にまとめて SSL_CERT_FILE で渡す
+     * Android's CA certificate store. The file names use the old OpenSSL 0.9 hash format, which current
+     * OpenSSL cannot look up via CApath (SSL_CERT_DIR), so they are bundled into one PEM for SSL_CERT_FILE
      */
     private val CA_DIRS = listOf(
         "/apex/com.android.conscrypt/cacerts", // Android 14+
@@ -30,7 +30,7 @@ internal object NativeEnvironment {
         Os.setenv("TMPDIR", context.cacheDir.absolutePath, true)
     }
 
-    /** 証明書ディレクトリの PEM をまとめる。OS 更新で中身が変わったら作り直す */
+    /** Bundles the PEMs of the certificate directory; rebuilt when an OS update changes them */
     private fun writeCaBundle(context: Context, dir: File): File {
         val bundle = File(context.cacheDir, "cacerts.pem")
         val certs = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
@@ -47,7 +47,7 @@ internal object NativeEnvironment {
         return bundle
     }
 
-    /** ユーザーが追加したフォントを置くディレクトリ (fontconfig の検索対象) */
+    /** Directory for fonts added by the user (searched by fontconfig) */
     fun userFontDir(context: Context) = File(context.filesDir, "fonts").apply { mkdirs() }
 
     private fun writeFontsConf(context: Context): File {

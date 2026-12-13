@@ -7,7 +7,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** ffprobe の結果のうち、プリセットの判断に使う部分 */
+/** The parts of the ffprobe result used to build commands */
 data class MediaInfo(
     val formatName: String,
     val durationUs: Long,
@@ -21,7 +21,7 @@ data class MediaInfo(
     val hasAudio get() = audio.isNotEmpty()
 
     companion object {
-        /** 取得に使う ffprobe の引数 (最後に入力を付ける) */
+        /** ffprobe arguments used to get it (append the input) */
         val PROBE_ARGS = listOf("-v", "error", "-of", "json", "-show_format", "-show_streams")
 
         private val json = Json { ignoreUnknownKeys = true }
@@ -102,19 +102,19 @@ data class VideoStream(
     val colorRange: String?,
     val rotation: Int,
 ) {
-    /** 回転を考慮した表示上のサイズ */
+    /** Displayed size, taking rotation into account */
     val displayWidth get() = if (rotation % 180 != 0) height else width
     val displayHeight get() = if (rotation % 180 != 0) width else height
     val isHdr get() = colorTransfer == "smpte2084" || colorTransfer == "arib-std-b67"
 
     /**
-     * 色タグが既知の正しい値か。Qualcomm の HW エンコーダが書く ycgco/log316 などは不正で、
-     * そのまま swscale に渡すと変換が ENOSYS で失敗する
+     * Whether the color tags are known valid values. Qualcomm HW encoders write invalid ones such as
+     * ycgco/log316, and passing them to swscale makes the conversion fail with ENOSYS
      */
     val hasValidColorTags
         get() = colorSpace in VALID_SPACES && colorPrimaries in VALID_PRIMARIES && colorTransfer in VALID_TRC
 
-    /** 値が入っているのに不正 (未指定 / unknown は不正ではない) */
+    /** Set but invalid (unset / unknown is not invalid) */
     val hasInvalidColorTags
         get() = listOf(colorSpace to VALID_SPACES, colorPrimaries to VALID_PRIMARIES, colorTransfer to VALID_TRC)
             .any { (value, valid) -> value != null && value != "unknown" && value !in valid }

@@ -1,4 +1,4 @@
-# FFmpeg の Makefile と一緒に読み込み、変数の中身を表示する補助ターゲット。
+# Helper target loaded together with FFmpeg's Makefile to print the value of a variable.
 #   make -f Makefile -f print-var.mk print-OBJS-ffmpeg
 print-%:
 	@echo $($*)

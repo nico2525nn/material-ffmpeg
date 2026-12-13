@@ -15,11 +15,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 端末の HW エンコーダ。MediaCodecInfo の申告 (レート制御・10bit・サイズ・ビットレート上限) と、
- * 実際に FFmpeg から 1 秒エンコードしてみた結果 (自己診断) を合わせて、本当に動く組み合わせだけを返す。
+ * The device's HW encoders. Combines what MediaCodecInfo claims (rate control, 10-bit, sizes, max bitrate)
+ * with the result of actually encoding one second through FFmpeg (self-test), and returns only combinations that work.
  *
- * 申告だけでは足りない例 (Xperia 5 III): HEVC は CQ を申告するが FFmpeg からは失敗する。
- * ソフトウェア実装 (c2.android.* / OMX.google.*) は FFmpeg から使うと空出力やハングになるので最初から除外する。
+ * Why the claims are not enough (Xperia 5 III): HEVC claims CQ, but it fails from FFmpeg.
+ * Software implementations (c2.android.* / OMX.google.*) give empty output or hang from FFmpeg, so they are excluded up front.
  */
 class HwEncoderCatalog(context: Context) : HardwareEncoders {
 
@@ -32,7 +32,7 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CBR)) add(RateMode.CBR)
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CQ)) add(RateMode.CQ)
         }
-        /** FFmpeg 側で 10bit を指定できるのは HEVC (-profile:v main10) だけ */
+        /** FFmpeg can request 10-bit only for HEVC (-profile:v main10) */
         val tenBit = codec == VideoCodec.HEVC && caps.profileLevels.any {
             it.profile == CodecProfileLevel.HEVCProfileMain10 || it.profile == CodecProfileLevel.HEVCProfileMain10HDR10
         }
@@ -50,7 +50,7 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         }.filter { it.video != null && it.modes.isNotEmpty() }
     }
 
-    /** 自己診断の結果。端末の OS が更新されたら (ドライバが変わりうるので) 捨てる */
+    /** Self-test results. Discarded when the OS is updated (drivers may change) */
     private val prefs = context.getSharedPreferences("hw_selftest", Context.MODE_PRIVATE)
     private val _results = MutableStateFlow(load())
     val results: StateFlow<Map<String, Boolean>> = _results.asStateFlow()
@@ -68,12 +68,12 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         _results.value = _results.value + (test.key to ok)
     }
 
-    /** 自己診断の 1 項目 (実装 × レート制御 × ビット深度) */
+    /** One self-test item (implementation x rate control x bit depth) */
     data class Test(val name: String, val codec: VideoCodec, val mode: RateMode, val tenBit: Boolean) {
         val key get() = "$name|$mode|${if (tenBit) 10 else 8}"
     }
 
-    /** 全組み合わせ。10bit は VBR だけ試す (ビット深度とレート制御は独立して効くことが多い) */
+    /** All combinations. 10-bit is tried with VBR only (bit depth and rate control are usually independent) */
     fun allTests(): List<Test> = entries.flatMap { e ->
         e.modes.map { Test(e.info.name, e.codec, it, false) } +
             if (e.tenBit && RateMode.VBR in e.modes) listOf(Test(e.info.name, e.codec, RateMode.VBR, true)) else emptyList()

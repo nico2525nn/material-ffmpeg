@@ -1,17 +1,18 @@
 package dev.materialffmpeg.command
 
 /**
- * ffmpeg / ffprobe のコマンド文字列を argv に分解する (POSIX シェルの引用規則のサブセット)。
+ * Splits an ffmpeg / ffprobe command string into argv (a subset of POSIX shell quoting rules).
  *
- * - 空白で区切る
- * - '...' の中は文字どおり
- * - "..." の中では \" \\ \$ \` のみエスケープ
- * - 引用の外では \ が次の 1 文字をエスケープ
- * - 変数展開・グロブ・リダイレクトは行わない (シェルは通さない)
+ * - Whitespace separates arguments
+ * - Everything inside '...' is literal
+ * - Inside "...", only \" \\ \$ \` are escapes
+ * - Outside quotes, \ escapes the next character
+ * - No variable expansion, globbing or redirection (no shell is involved)
  */
 object CommandLine {
 
-    class ParseException(message: String) : IllegalArgumentException(message)
+    /** The command has an unterminated [quote] (' or "). The message is English; apps can localize from [quote] */
+    class ParseException(val quote: Char) : IllegalArgumentException("Unterminated $quote")
 
     fun tokenize(input: String): List<String> {
         val out = ArrayList<String>()
@@ -30,7 +31,7 @@ object CommandLine {
                 }
                 c == '\'' -> {
                     val end = input.indexOf('\'', i + 1)
-                    if (end < 0) throw ParseException("閉じていない ' があります (位置 $i)")
+                    if (end < 0) throw ParseException('\'')
                     cur.append(input, i + 1, end)
                     inToken = true
                     i = end
@@ -39,7 +40,7 @@ object CommandLine {
                     inToken = true
                     i++
                     while (true) {
-                        if (i >= input.length) throw ParseException("閉じていない \" があります")
+                        if (i >= input.length) throw ParseException('"')
                         val d = input[i]
                         if (d == '"') break
                         if (d == '\\' && i + 1 < input.length && input[i + 1] in "\"\\$`") {
@@ -53,7 +54,7 @@ object CommandLine {
                 }
                 c == '\\' -> {
                     if (i + 1 < input.length) {
-                        // 行末の \ は行継続 (何も追加しない)
+                        // A trailing \ is a line continuation (adds nothing)
                         if (input[i + 1] != '\n') {
                             cur.append(input[i + 1])
                             inToken = true
@@ -72,7 +73,7 @@ object CommandLine {
         return out
     }
 
-    /** argv をシェルに貼れる 1 行にする ([tokenize] の逆) */
+    /** Joins argv into one line that can be pasted into a shell (the inverse of [tokenize]) */
     fun join(args: List<String>): String = args.joinToString(" ") { quote(it) }
 
     fun quote(arg: String): String = when {
@@ -83,7 +84,7 @@ object CommandLine {
 
     private const val SAFE = "-_./:=,+@%{}"
 
-    /** 先頭がプログラム名 (ffmpeg / ffprobe) なら取り除き、どちらだったかを返す */
+    /** Removes a leading program name (ffmpeg / ffprobe) and returns which one it was */
     fun splitProgram(tokens: List<String>): Pair<String?, List<String>> {
         val first = tokens.firstOrNull()?.substringAfterLast('/') ?: return null to tokens
         return if (first == "ffmpeg" || first == "ffprobe") first to tokens.drop(1) else null to tokens

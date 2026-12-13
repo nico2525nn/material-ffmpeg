@@ -63,6 +63,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +77,7 @@ import dev.materialffmpeg.preset.CommandBuilder
 import dev.materialffmpeg.preset.Container
 import dev.materialffmpeg.preset.MediaInfo
 import dev.materialffmpeg.preset.OutputSettings
+import dev.materialffmpeg.preset.Problem
 import dev.materialffmpeg.preset.RateMode
 import dev.materialffmpeg.preset.VideoCodec
 import dev.materialffmpeg.preset.VideoEncoder
@@ -82,7 +85,7 @@ import dev.materialffmpeg.preset.VideoSettings
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
-/** メイン画面: 入力の詳細 → 出力の設定 → 生成されたコマンド → 実行 */
+/** Main screen: input details -> output settings -> generated command -> run */
 @Composable
 fun HomeScreen(
     vm: MainViewModel, input: MainViewModel.Input?, job: JobState, onPick: () -> Unit, onCommand: () -> Unit, onLicense: () -> Unit,
@@ -103,12 +106,12 @@ fun HomeScreen(
         ) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("FFmpeg", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = onCommand) { Icon(TerminalIcon, contentDescription = "コマンド") }
+                IconButton(onClick = onCommand) { Icon(TerminalIcon, contentDescription = stringResource(R.string.command)) }
                 Box {
                     var menu by remember { mutableStateOf(false) }
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "その他") }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more_options)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("ライセンス") }, onClick = { menu = false; onLicense() })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.licenses)) }, onClick = { menu = false; onLicense() })
                     }
                 }
             }
@@ -120,7 +123,7 @@ fun HomeScreen(
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.height(ButtonDefaults.MediumContainerHeight),
                         contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
-                    ) { Text("入力を選ぶ", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight)) }
+                    ) { Text(stringResource(R.string.choose_input), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight)) }
                 }
                 return@Column
             }
@@ -147,7 +150,7 @@ fun HomeScreen(
     }
 }
 
-// --- 入力 ---------------------------------------------------------------------
+// --- Input ---------------------------------------------------------------------
 
 @Composable
 private fun InputCard(input: MainViewModel.Input, removable: Boolean, onPick: () -> Unit, onClear: () -> Unit) {
@@ -157,21 +160,25 @@ private fun InputCard(input: MainViewModel.Input, removable: Boolean, onPick: ()
                 Text(input.file.name, style = MaterialTheme.typography.titleMedium, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable(enabled = removable, onClick = onPick))
                 if (input.probing) LoadingIndicator(Modifier.size(36.dp))
-                if (removable) IconButton(onClick = onClear) { Icon(Icons.Default.Close, contentDescription = "閉じる") }
+                if (removable) IconButton(onClick = onClear) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close)) }
             }
             val info = input.info
             when {
-                input.error != null -> Text(input.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                input.error != null -> Text(input.error.ifBlank { stringResource(R.string.could_not_read) }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 info != null -> Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StreamLine("形式", listOfNotNull(
+                    StreamLine(stringResource(R.string.stream_format), listOfNotNull(
                         info.formatName.substringBefore(','),
                         formatDuration(info.durationUs),
                         formatSize(input.file.size).takeIf { input.file.size > 0 },
                         formatBitrate(info.bitRate).ifEmpty { null },
                     ).joinToString(" · "))
-                    info.video?.let { StreamLine("映像", it.detail()) }
-                    info.audio.forEachIndexed { i, a -> StreamLine(if (info.audio.size > 1) "音声${i + 1}" else "音声", a.detail()) }
-                    if (info.subtitleCount > 0) StreamLine("字幕", "${info.subtitleCount} 本")
+                    info.video?.let { StreamLine(stringResource(R.string.stream_video), it.detail()) }
+                    info.audio.forEachIndexed { i, a ->
+                        StreamLine(if (info.audio.size > 1) stringResource(R.string.stream_audio_n, i + 1) else stringResource(R.string.stream_audio), a.detail())
+                    }
+                    if (info.subtitleCount > 0) {
+                        StreamLine(stringResource(R.string.stream_subtitles), pluralStringResource(R.plurals.subtitle_tracks, info.subtitleCount, info.subtitleCount))
+                    }
                 }
             }
         }
@@ -182,21 +189,22 @@ private fun InputCard(input: MainViewModel.Input, removable: Boolean, onPick: ()
 private fun StreamLine(label: String, value: String) {
     Row {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(44.dp).padding(top = 1.dp))
+            modifier = Modifier.width(56.dp).padding(top = 1.dp))
         Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
     }
 }
 
-// --- 出力の設定 ------------------------------------------------------------------
+// --- Output settings ------------------------------------------------------------------
 
 @Composable
 private fun OutputGroup(vm: MainViewModel, info: MediaInfo, s: OutputSettings, enabled: Boolean) {
-    Group("出力") {
+    Group(stringResource(R.string.group_output)) {
         val options = Container.entries.filter { info.hasVideo || it.audioOnly || it == Container.MKV }
-        ChoiceRow("コンテナ", s.container.label, options.map { it to it.label + if (it.audioOnly) " (音声のみ)" else "" }, enabled) { c ->
+        val audioOnly = stringResource(R.string.container_audio_only)
+        ChoiceRow(stringResource(R.string.container), s.container.label, options.map { it to if (it.audioOnly) audioOnly.format(it.label) else it.label }, enabled) { c ->
             vm.update { it.copy(container = c) }
         }
-        TextRow("追加オプション", s.extraArgs, "-metadata title=…", enabled) { t -> vm.update { it.copy(extraArgs = t) } }
+        TextRow(stringResource(R.string.extra_options), s.extraArgs, "-metadata title=…", enabled) { t -> vm.update { it.copy(extraArgs = t) } }
     }
 }
 
@@ -206,18 +214,18 @@ private fun VideoGroup(vm: MainViewModel, info: MediaInfo, s: OutputSettings, en
     val hwResults by vm.hwResults.collectAsStateWithLifecycle()
     val hwTesting by vm.hwTesting.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
-    Group("映像") {
+    Group(stringResource(R.string.group_video)) {
         val codecLabel = when (val video = s.video) {
-            VideoSettings.Copy -> "コピー (${codecName(v.codec)})"
-            VideoSettings.Disabled -> "なし"
+            VideoSettings.Copy -> stringResource(R.string.choice_copy_codec, codecName(v.codec))
+            VideoSettings.Disabled -> stringResource(R.string.choice_none)
             is VideoSettings.Encode -> video.encoder.codec.label
             is VideoSettings.Custom -> video.encoder
         }
         ChoiceRow(
-            "コーデック", codecLabel,
-            listOf<Pair<VideoChoice, String>>(VideoChoice.Copy to "コピー") +
+            stringResource(R.string.codec), codecLabel,
+            listOf<Pair<VideoChoice, String>>(VideoChoice.Copy to stringResource(R.string.choice_copy)) +
                 VideoCodec.entries.map { VideoChoice.Codec(it) to it.label } +
-                (VideoChoice.Other to "その他のエンコーダ…") + (VideoChoice.None to "なし (-vn)"),
+                (VideoChoice.Other to stringResource(R.string.choice_other_encoder)) + (VideoChoice.None to stringResource(R.string.choice_none_video)),
             enabled,
         ) { choice ->
             when (choice) {
@@ -236,24 +244,24 @@ private fun VideoGroup(vm: MainViewModel, info: MediaInfo, s: OutputSettings, en
             is VideoSettings.Custom -> CustomVideoRows(vm, v, video, enabled) { picking = true }
             is VideoSettings.Encode -> {
                 val e = video
-                hwResults // 自己診断の結果で選択肢が変わる
+                hwResults // the choices change with the self-test results
                 val hw = vm.hwFor(e.encoder.codec)
                 val encoders = VideoEncoder.forCodec(e.encoder.codec).filter { !it.hardware || hw != null }
-                ChoiceRow("エンコーダ", e.encoder.ffName + if (e.encoder.hardware) " (HW)" else "",
+                ChoiceRow(stringResource(R.string.encoder), e.encoder.ffName + if (e.encoder.hardware) " (HW)" else "",
                     encoders.map { it to it.ffName + if (it.hardware) " (HW · ${hw?.name})" else "" }, enabled, vm::setVideoEncoder)
-                if (hwTesting) Note("HW エンコーダを診断中… (使える組み合わせだけを残します)")
+                if (hwTesting) Note(stringResource(R.string.hw_testing))
                 e.preset?.let { p ->
                     ChoiceRow(if (e.encoder == VideoEncoder.LIBVPX_VP9) "cpu-used" else "preset", p, e.encoder.presets.map { it to it }, enabled) { v2 ->
                         vm.updateVideo { it.copy(preset = v2) }
                     }
                 }
                 val modes = if (e.encoder.hardware) e.encoder.rateModes.filter { it in hw?.modes.orEmpty() } else e.encoder.rateModes
-                ChoiceRow("レート制御", e.mode.label, modes.map { it to it.label }, enabled) { m -> vm.updateVideo { it.copy(mode = m) } }
+                ChoiceRow(stringResource(R.string.rate_control), e.mode.label, modes.map { it to it.label }, enabled) { m -> vm.updateVideo { it.copy(mode = m) } }
                 when (e.mode) {
                     RateMode.CRF, RateMode.CQ -> NumberRow(
-                        if (e.mode == RateMode.CRF) "CRF" else "品質", e.quality, "${e.encoder.qualityRange.first}–${e.encoder.qualityRange.last}", enabled,
+                        if (e.mode == RateMode.CRF) "CRF" else stringResource(R.string.quality), e.quality, "${e.encoder.qualityRange.first}–${e.encoder.qualityRange.last}", enabled,
                     ) { q -> vm.updateVideo { it.copy(quality = q.coerceIn(e.encoder.qualityRange)) } }
-                    else -> NumberRow("ビットレート", e.bitrateKbps, "kbps", enabled) { b -> vm.updateVideo { it.copy(bitrateKbps = b.coerceAtLeast(1)) } }
+                    else -> NumberRow(stringResource(R.string.bitrate), e.bitrateKbps, "kbps", enabled) { b -> vm.updateVideo { it.copy(bitrateKbps = b.coerceAtLeast(1)) } }
                 }
                 ScaleRows(v, e.height, e.fps, enabled, { h -> vm.updateVideo { it.copy(height = h) } }) { f -> vm.updateVideo { it.copy(fps = f) } }
                 val tenBit = if (e.encoder.hardware) hw?.tenBit == true else e.encoder.supports10Bit
@@ -273,11 +281,12 @@ private fun VideoGroup(vm: MainViewModel, info: MediaInfo, s: OutputSettings, en
 private fun CustomVideoRows(vm: MainViewModel, v: dev.materialffmpeg.preset.VideoStream, c: VideoSettings.Custom, enabled: Boolean, onPick: () -> Unit) {
     LaunchedEffect(c.encoder) { vm.loadHelp(c.encoder) }
     val help = vm.helps.collectAsStateWithLifecycle().value[c.encoder]
-    ClickRow("エンコーダ", c.encoder, enabled, onPick)
-    OptionalNumberRow("ビットレート (-b:v)", c.bitrateKbps, "kbps", enabled) { b -> vm.updateCustomVideo { it.copy(bitrateKbps = b) } }
-    OptionalNumberRow("品質 (-q:v)", c.quality, "", enabled) { q -> vm.updateCustomVideo { it.copy(quality = q) } }
+    ClickRow(stringResource(R.string.encoder), c.encoder, enabled, onPick)
+    OptionalNumberRow(stringResource(R.string.bitrate_video), c.bitrateKbps, "kbps", enabled) { b -> vm.updateCustomVideo { it.copy(bitrateKbps = b) } }
+    OptionalNumberRow(stringResource(R.string.quality_q), c.quality, "", enabled) { q -> vm.updateCustomVideo { it.copy(quality = q) } }
     if (help != null && help.pixFmts.isNotEmpty()) {
-        ChoiceRow("pix_fmt", c.pixFmt ?: "自動", listOf<Pair<String?, String>>(null to "自動") + help.pixFmts.map { it to it }, enabled) { f ->
+        val auto = stringResource(R.string.choice_auto)
+        ChoiceRow("pix_fmt", c.pixFmt ?: auto, listOf<Pair<String?, String>>(null to auto) + help.pixFmts.map { it to it }, enabled) { f ->
             vm.updateCustomVideo { it.copy(pixFmt = f) }
         }
     }
@@ -288,27 +297,29 @@ private fun CustomVideoRows(vm: MainViewModel, v: dev.materialffmpeg.preset.Vide
 @Composable
 private fun ScaleRows(v: dev.materialffmpeg.preset.VideoStream, height: Int?, fps: Double?, enabled: Boolean, onHeight: (Int?) -> Unit, onFps: (Double?) -> Unit) {
     val heights = listOf(2160, 1440, 1080, 720, 480, 360).filter { it < v.displayHeight }
-    ChoiceRow("解像度", height?.let { "${CommandBuilder.outputSize(v, it).first}×$it" } ?: "元のまま (${v.displayWidth}×${v.displayHeight})",
-        listOf<Pair<Int?, String>>(null to "元のまま") + heights.map { it to "${it}p" }, enabled, onHeight)
+    val source = stringResource(R.string.choice_source)
+    ChoiceRow(stringResource(R.string.resolution),
+        height?.let { "${CommandBuilder.outputSize(v, it).first}×$it" } ?: stringResource(R.string.choice_source_value, "${v.displayWidth}×${v.displayHeight}"),
+        listOf<Pair<Int?, String>>(null to source) + heights.map { it to "${it}p" }, enabled, onHeight)
     val fpsOptions = listOf(60.0, 50.0, 30.0, 25.0, 24.0, 15.0).filter { it < v.fps - 0.01 }
-    ChoiceRow("フレームレート", fps?.let { formatFps(it) } ?: "元のまま (${formatFps(v.fps)})",
-        listOf<Pair<Double?, String>>(null to "元のまま") + fpsOptions.map { it to formatFps(it) }, enabled, onFps)
+    ChoiceRow(stringResource(R.string.frame_rate), fps?.let { formatFps(it) } ?: stringResource(R.string.choice_source_value, formatFps(v.fps)),
+        listOf<Pair<Double?, String>>(null to source) + fpsOptions.map { it to formatFps(it) }, enabled, onFps)
 }
 
 @Composable
 private fun AudioGroup(vm: MainViewModel, s: OutputSettings, enabled: Boolean) {
     var picking by remember { mutableStateOf(false) }
-    Group("音声") {
+    Group(stringResource(R.string.group_audio)) {
         val a = s.audio
         ChoiceRow(
-            "コーデック",
+            stringResource(R.string.codec),
             when (a) {
-                AudioSettings.Copy -> "コピー"; AudioSettings.Disabled -> "なし"
+                AudioSettings.Copy -> stringResource(R.string.choice_copy); AudioSettings.Disabled -> stringResource(R.string.choice_none)
                 is AudioSettings.Encode -> a.encoder.label; is AudioSettings.Custom -> a.encoder
             },
-            listOf<Pair<AudioChoice, String>>(AudioChoice.Copy to "コピー") +
+            listOf<Pair<AudioChoice, String>>(AudioChoice.Copy to stringResource(R.string.choice_copy)) +
                 AudioEncoder.entries.map { AudioChoice.Encoder(it) to it.label } +
-                (AudioChoice.Other to "その他のエンコーダ…") + (AudioChoice.None to "なし (-an)"),
+                (AudioChoice.Other to stringResource(R.string.choice_other_encoder)) + (AudioChoice.None to stringResource(R.string.choice_none_audio)),
             enabled,
         ) { choice ->
             when (choice) {
@@ -322,26 +333,29 @@ private fun AudioGroup(vm: MainViewModel, s: OutputSettings, enabled: Boolean) {
             picking = false
             vm.setAudio(AudioSettings.Custom(name, channels = (a as? AudioSettings.Encode)?.channels))
         }
-        val channels = listOf<Pair<Int?, String>>(null to "元のまま", 1 to "1ch (モノラル)", 2 to "2ch (ステレオ)", 6 to "6ch (5.1)")
+        val source = stringResource(R.string.choice_source)
+        val channels = listOf<Pair<Int?, String>>(
+            null to source, 1 to stringResource(R.string.channels_mono), 2 to stringResource(R.string.channels_stereo), 6 to "6ch (5.1)",
+        )
         when (a) {
             is AudioSettings.Encode -> {
                 if (!a.encoder.lossless) {
-                    ChoiceRow("ビットレート", "${a.bitrateKbps} kbps", listOf(64, 96, 128, 160, 192, 256, 320).map { it to "$it kbps" }, enabled) { b ->
+                    ChoiceRow(stringResource(R.string.bitrate), "${a.bitrateKbps} kbps", listOf(64, 96, 128, 160, 192, 256, 320).map { it to "$it kbps" }, enabled) { b ->
                         vm.setAudio(a.copy(bitrateKbps = b))
                     }
                 }
-                ChoiceRow("チャンネル", a.channels?.let { "${it}ch" } ?: "元のまま", channels, enabled) { ch -> vm.setAudio(a.copy(channels = ch)) }
+                ChoiceRow(stringResource(R.string.channels), a.channels?.let { "${it}ch" } ?: source, channels, enabled) { ch -> vm.setAudio(a.copy(channels = ch)) }
                 EncoderOptions(vm, a.encoder.ffName, a.options, enabled, vm::setAudioOptions)
             }
             is AudioSettings.Custom -> {
                 LaunchedEffect(a.encoder) { vm.loadHelp(a.encoder) }
                 val help = vm.helps.collectAsStateWithLifecycle().value[a.encoder]
-                ClickRow("エンコーダ", a.encoder, enabled) { picking = true }
-                OptionalNumberRow("ビットレート (-b:a)", a.bitrateKbps, "kbps", enabled) { b -> vm.setAudio(a.copy(bitrateKbps = b)) }
-                ChoiceRow("チャンネル", a.channels?.let { "${it}ch" } ?: "元のまま", channels, enabled) { ch -> vm.setAudio(a.copy(channels = ch)) }
+                ClickRow(stringResource(R.string.encoder), a.encoder, enabled) { picking = true }
+                OptionalNumberRow(stringResource(R.string.bitrate_audio), a.bitrateKbps, "kbps", enabled) { b -> vm.setAudio(a.copy(bitrateKbps = b)) }
+                ChoiceRow(stringResource(R.string.channels), a.channels?.let { "${it}ch" } ?: source, channels, enabled) { ch -> vm.setAudio(a.copy(channels = ch)) }
                 if (help != null && help.sampleRates.isNotEmpty()) {
-                    ChoiceRow("サンプルレート", a.sampleRate?.let { "$it Hz" } ?: "元のまま",
-                        listOf<Pair<Int?, String>>(null to "元のまま") + help.sampleRates.map { it to "$it Hz" }, enabled) { r ->
+                    ChoiceRow(stringResource(R.string.sample_rate), a.sampleRate?.let { "$it Hz" } ?: source,
+                        listOf<Pair<Int?, String>>(null to source) + help.sampleRates.map { it to "$it Hz" }, enabled) { r ->
                         vm.setAudio(a.copy(sampleRate = r))
                     }
                 }
@@ -352,7 +366,7 @@ private fun AudioGroup(vm: MainViewModel, s: OutputSettings, enabled: Boolean) {
     }
 }
 
-// --- エンコーダ固有のオプション (-h encoder=名前 の AVOption から作る) -------------------
+// --- Encoder-specific options (built from the AVOptions of -h encoder=name) -------------------
 
 @Composable
 private fun EncoderOptions(vm: MainViewModel, encoder: String, options: Map<String, String>, enabled: Boolean, onChange: (Map<String, String>) -> Unit) {
@@ -370,14 +384,18 @@ private fun EncoderOptions(vm: MainViewModel, encoder: String, options: Map<Stri
             Text("-$k", style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
             Text(value, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            IconButton(onClick = { onChange(options - k) }, enabled = enabled) { Icon(Icons.Default.Close, contentDescription = "外す", Modifier.size(18.dp)) }
+            IconButton(onClick = { onChange(options - k) }, enabled = enabled) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.remove), Modifier.size(18.dp)) }
         }
     }
-    ClickRow("$encoder のオプション", help?.let { "${it.options.size} 個から追加" } ?: "読み込み中…", enabled && help != null) { adding = true }
+    ClickRow(
+        stringResource(R.string.encoder_options, encoder),
+        help?.let { stringResource(R.string.encoder_options_add, it.options.size) } ?: stringResource(R.string.loading),
+        enabled && help != null,
+    ) { adding = true }
 
     if (adding && help != null) {
         SearchDialog(
-            title = "$encoder のオプション",
+            title = stringResource(R.string.encoder_options, encoder),
             items = help.options.filter { it.name !in options },
             key = { it.name },
             matches = { o, q -> o.name.contains(q, true) || o.help.contains(q, true) },
@@ -385,7 +403,7 @@ private fun EncoderOptions(vm: MainViewModel, encoder: String, options: Map<Stri
             onPick = { adding = false; editing = it },
         ) { o ->
             Text("-${o.name}  <${o.type}>", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
-            val sub = listOfNotNull(o.help.ifEmpty { null }, o.default?.let { "既定 $it" }).joinToString(" · ")
+            val sub = listOfNotNull(o.help.ifEmpty { null }, o.default?.let { stringResource(R.string.default_value, it) }).joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -408,7 +426,11 @@ private fun OptionEditDialog(o: AvOption, current: String?, onDismiss: () -> Uni
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (o.help.isNotEmpty()) Text(o.help, style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    listOfNotNull("<${o.type}>", o.min?.let { "${o.min} 〜 ${o.max}" }, o.default?.let { "既定 $it" }).joinToString(" · "),
+                    listOfNotNull(
+                        "<${o.type}>",
+                        o.min?.let { stringResource(R.string.value_range, it, o.max.orEmpty()) },
+                        o.default?.let { stringResource(R.string.default_value, it) },
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 choices.forEach { (name, desc) ->
@@ -422,26 +444,26 @@ private fun OptionEditDialog(o: AvOption, current: String?, onDismiss: () -> Uni
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
             }
         },
-        confirmButton = { TextButton(onClick = { onSet(text.trim()) }, enabled = text.isNotBlank()) { Text("設定") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+        confirmButton = { TextButton(onClick = { onSet(text.trim()) }, enabled = text.isNotBlank()) { Text(stringResource(R.string.set)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
-/** ffmpeg -encoders の一覧から選ぶ (HW は「コーデック」側で扱うので mediacodec は出さない) */
+/** Picks from the ffmpeg -encoders list (mediacodec is left out: HW is handled under "Codec") */
 @Composable
 private fun EncoderPickerDialog(vm: MainViewModel, video: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     LaunchedEffect(Unit) { vm.loadEncoders() }
     val all by vm.encoders.collectAsStateWithLifecycle()
     val list = all.filter { if (video) it.isVideo && !it.isHardware else it.isAudio }
     SearchDialog(
-        title = if (video) "映像エンコーダ (${list.size})" else "音声エンコーダ (${list.size})",
+        title = stringResource(if (video) R.string.video_encoders else R.string.audio_encoders, list.size),
         items = list,
         key = { it.name },
         matches = { e, q -> e.name.contains(q, true) || e.description.contains(q, true) },
         onDismiss = onDismiss,
         onPick = { onPick(it.name) },
     ) { e ->
-        Text(e.name + if (e.experimental) "  (実験的)" else "", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+        Text(e.name + if (e.experimental) "  " + stringResource(R.string.experimental) else "", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
         Text(e.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -459,7 +481,7 @@ private fun <T> SearchDialog(
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("検索") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.search)) }, modifier = Modifier.fillMaxWidth())
                 if (items.isEmpty()) Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(shown, key = key) { item ->
@@ -468,32 +490,32 @@ private fun <T> SearchDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
 }
 
 @Composable
 private fun RangeGroup(vm: MainViewModel, info: MediaInfo, s: OutputSettings, enabled: Boolean) {
-    Group("範囲") {
-        TimeRow("開始 (-ss)", s.startUs, "0", enabled) { t -> vm.update { it.copy(startUs = t) } }
-        TimeRow("終了 (-to)", s.endUs, formatTime(info.durationUs), enabled) { t -> vm.update { it.copy(endUs = t) } }
+    Group(stringResource(R.string.group_range)) {
+        TimeRow(stringResource(R.string.range_start), s.startUs, "0", enabled) { t -> vm.update { it.copy(startUs = t) } }
+        TimeRow(stringResource(R.string.range_end), s.endUs, formatTime(info.durationUs), enabled) { t -> vm.update { it.copy(endUs = t) } }
     }
 }
 
-// --- コマンド --------------------------------------------------------------------
+// --- Command --------------------------------------------------------------------
 
 @Composable
 private fun CommandCard(command: String, onEdit: () -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    Group("コマンド") {
+    Group(stringResource(R.string.group_command)) {
         SelectionContainer {
             Text(command, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
         Row(Modifier.padding(horizontal = 8.dp)) {
-            TextButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ffmpeg", command))) } }) { Text("コピー") }
-            TextButton(onClick = onEdit) { Text("編集して実行") }
+            TextButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ffmpeg", command))) } }) { Text(stringResource(R.string.copy)) }
+            TextButton(onClick = onEdit) { Text(stringResource(R.string.edit_and_run)) }
         }
     }
 }
@@ -507,42 +529,50 @@ private fun BottomBar(job: JobState, preview: MainViewModel.Preview?, onRun: () 
                 if (f != null) LinearWavyProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
                 else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val left = job.etaSec?.let { stringResource(R.string.time_left, formatDuration(it * 1_000_000)) }
+                    val label = job.label ?: stringResource(R.string.preparing)
+                    val stalled = stringResource(R.string.stalled)
                     Text(
                         buildList {
                             f?.let { add("${(it * 100).toInt()}%") }
                             if (job.speed > 0) add("%.2f×".format(job.speed))
-                            job.etaSec?.let { add("残り ${formatDuration(it * 1_000_000)}") }
-                            add(job.label)
-                            if (job.stalled) add("停止中?")
+                            left?.let(::add)
+                            add(label)
+                            if (job.stalled) add(stalled)
                         }.joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text("キャンセル") }
+                    OutlinedButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
                 }
             } else {
-                preview?.problems?.forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                preview?.problems?.forEach { Text(problemText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                preview?.extraOptionsError?.let {
+                    Text(stringResource(R.string.problem_extra_options, unterminatedText(it)), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 Button(
                     onClick = onRun,
-                    enabled = preview != null && preview.problems.isEmpty(),
+                    enabled = preview != null && preview.runnable,
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth().height(ButtonDefaults.MediumContainerHeight),
                     contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
-                ) { Text("実行", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight)) }
+                ) { Text(stringResource(R.string.run), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight)) }
             }
         }
     }
 }
 
-// --- 結果 ---------------------------------------------------------------------
+// --- Results ---------------------------------------------------------------------
 
 @Composable
 private fun DoneCard(job: JobState.Done, onDismiss: () -> Unit) {
     val context = LocalContext.current
     Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val done = stringResource(R.string.done)
             Text(
                 buildList {
-                    add("完了")
+                    add(done)
                     if (job.inputSize > 0 && job.outputSize > 0) add("${formatSize(job.inputSize)} → ${formatSize(job.outputSize)} (${job.outputSize * 100 / job.inputSize}%)")
                     else if (job.outputSize > 0) add(formatSize(job.outputSize))
                     add(formatDuration(job.elapsedMs * 1000))
@@ -554,15 +584,15 @@ private fun DoneCard(job: JobState.Done, onDismiss: () -> Unit) {
                 if (uri != null) {
                     Button(onClick = { share(context, uri, job.mime) }, shapes = ButtonDefaults.shapes()) {
                         Icon(Icons.Default.Share, null, Modifier.size(ButtonDefaults.IconSize))
-                        Spacer(Modifier.size(ButtonDefaults.IconSpacing)); Text("共有")
+                        Spacer(Modifier.size(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.share))
                     }
                     FilledTonalButton(onClick = { open(context, uri, job.mime) }, shapes = ButtonDefaults.shapes()) {
                         Icon(Icons.Default.PlayArrow, null, Modifier.size(ButtonDefaults.IconSize))
-                        Spacer(Modifier.size(ButtonDefaults.IconSpacing)); Text("開く")
+                        Spacer(Modifier.size(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.open))
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "閉じる") }
+                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close)) }
             }
         }
     }
@@ -578,16 +608,30 @@ private fun FailedCard(job: JobState.Failed, log: List<String>, onDismiss: () ->
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (job.retryWithSoftware) {
-                    FilledTonalButton(onClick = onRetry, shapes = ButtonDefaults.shapes()) { Text("SW エンコーダで再実行") }
+                    FilledTonalButton(onClick = onRetry, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.retry_software)) }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "閉じる") }
+                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close)) }
             }
         }
     }
 }
 
-// --- 部品 ---------------------------------------------------------------------
+@Composable
+internal fun unterminatedText(e: dev.materialffmpeg.command.CommandLine.ParseException): String =
+    stringResource(R.string.unterminated_quote, e.quote.toString())
+
+@Composable
+private fun problemText(p: Problem): String = when (p) {
+    Problem.NoStreams -> stringResource(R.string.problem_no_streams)
+    is Problem.CannotCopy -> stringResource(R.string.problem_cannot_copy, p.container.label, p.codecs.joinToString())
+    is Problem.NotAllowed -> stringResource(R.string.problem_not_allowed, p.container.label, p.codec)
+    Problem.EndBeforeStart -> stringResource(R.string.problem_end_before_start)
+    is Problem.NoTenBit -> stringResource(R.string.problem_no_ten_bit, p.encoder)
+    is Problem.NoHardwareEncoder -> stringResource(R.string.problem_no_hw_encoder, p.codec.label, p.width, p.height, p.mode.label)
+}
+
+// --- Building blocks ---------------------------------------------------------------------
 
 @Composable
 private fun Group(title: String, content: @Composable () -> Unit) {
@@ -600,7 +644,7 @@ private fun Group(title: String, content: @Composable () -> Unit) {
     }
 }
 
-/** ラベルと値の行。タップで候補のメニューを出す */
+/** A label and value row. Tapping it opens a menu of choices */
 @Composable
 private fun <T> ChoiceRow(label: String, value: String, options: List<Pair<T, String>>, enabled: Boolean, onSelect: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -692,7 +736,7 @@ private fun Note(text: String) {
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
 }
 
-/** 空欄 = 指定しない */
+/** Empty = not set */
 @Composable
 private fun OptionalNumberRow(label: String, value: Int?, suffix: String, enabled: Boolean, onChange: (Int?) -> Unit) {
     var text by remember(value) { mutableStateOf(value?.toString().orEmpty()) }
@@ -703,7 +747,7 @@ private fun OptionalNumberRow(label: String, value: Int?, suffix: String, enable
             onValueChange = { t -> text = t.filter(Char::isDigit).take(6); onChange(text.toIntOrNull()) },
             enabled = enabled,
             singleLine = true,
-            placeholder = { Text("自動", style = MaterialTheme.typography.bodyMedium) },
+            placeholder = { Text(stringResource(R.string.choice_auto), style = MaterialTheme.typography.bodyMedium) },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
             suffix = { if (suffix.isNotEmpty()) Text(suffix, style = MaterialTheme.typography.bodySmall) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -720,7 +764,7 @@ private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean, onChang
     }
 }
 
-/** メニューの選択肢: 「コピー」「なし」とコーデックを区別する */
+/** Menu choices: tells "Copy" and "None" apart from codecs */
 private sealed interface VideoChoice {
     data object Copy : VideoChoice
     data object None : VideoChoice

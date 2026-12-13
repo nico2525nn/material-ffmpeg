@@ -9,9 +9,9 @@ import dev.materialffmpeg.preset.MediaKind
 import java.io.File
 
 /**
- * 出力先 (MediaStore)。作成時は IS_PENDING=1 で他のアプリから見えず、成功したら公開する。
- * FFmpeg は content:// を "w" で開くが、"w" で既存ファイルを切り詰めないプロバイダがあるので、
- * 作り直しが必要なときは削除して新しく作る。
+ * Output destination (MediaStore). Entries are created with IS_PENDING=1, hidden from other apps,
+ * and published on success. FFmpeg opens content:// with "w", but some providers do not truncate
+ * existing files with "w", so a file that needs rewriting is deleted and created anew.
  */
 class MediaStoreOutput(private val context: Context) {
 
@@ -25,7 +25,7 @@ class MediaStoreOutput(private val context: Context) {
         return insert(collection, displayName, mime, "$dir/$FOLDER")
     }
 
-    /** コマンドモードの出力 (形式を問わないのでダウンロードに置く) */
+    /** Output of the command mode (any format, so it goes to Downloads) */
     fun createDownload(displayName: String, mime: String): Uri =
         insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), displayName, mime, "Download/$FOLDER")
 
@@ -41,7 +41,7 @@ class MediaStoreOutput(private val context: Context) {
         resolver.openOutputStream(uri, "wt")!!.use { out -> file.inputStream().use { it.copyTo(out, 1 shl 20) } }
     }
 
-    /** 表示名とサイズ (SAF / MediaStore のどちらの URI でも) */
+    /** Display name and size (for both SAF and MediaStore URIs) */
     fun describe(uri: Uri): Pair<String, Long> {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
@@ -61,7 +61,7 @@ class MediaStoreOutput(private val context: Context) {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }),
-        ) { "保存先を作成できませんでした" }
+        ) { context.getString(R.string.error_create_output) }
 
     private companion object {
         const val FOLDER = "MaterialFFmpeg"

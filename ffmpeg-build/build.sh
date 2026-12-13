@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# FFmpeg と外部ライブラリを Android 向けに静的ライブラリとしてビルドし、
-# fftools (ffmpeg / ffprobe) を「関数として呼べる」再配置可能オブジェクトに変換して
-# native/prebuilt/<abi>/ に出力する。
+# Builds FFmpeg and its external libraries for Android as static libraries, turns fftools
+# (ffmpeg / ffprobe) into relocatable objects that can be called as functions, and writes them
+# to native/prebuilt/<abi>/.
 #
-# 使い方 (通常は docker-build.sh 経由で実行する):
+# Usage (normally run through docker-build.sh):
 #   ./build.sh [--abi arm64-v8a|x86_64|all] [--flavor lgpl|gpl] [--clean] [--clean-deps] [--no-deps]
 #
-#   --clean       FFmpeg を作り直す
-#   --clean-deps  外部ライブラリも作り直す
-#   --no-deps     外部ライブラリなしで FFmpeg だけビルドする
+#   --clean       rebuild FFmpeg
+#   --clean-deps  rebuild the external libraries too
+#   --no-deps     build FFmpeg only, without external libraries
 #
-# 必要: Android NDK, make, pkg-config, curl, cmake, ninja, meson, nasm, autotools (Dockerfile 参照)
+# Requires: Android NDK, make, pkg-config, curl, cmake, ninja, meson, nasm, autotools (see the Dockerfile)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,7 +59,7 @@ fetch_ffmpeg() {
   fi
   echo "$FFMPEG_SHA256  $tarball" | sha256sum -c --quiet
 
-  # patches/ffmpeg/*.patch を当てる。パッチが変わったら展開し直す
+  # Apply patches/ffmpeg/*.patch. Re-extract when the patches change
   local patches=("$HERE"/patches/ffmpeg/*.patch) stamp
   stamp=$(cat "${patches[@]}" 2>/dev/null | sha256sum | cut -d' ' -f1)
   if [[ ! -d "$SRC_DIR" || "$(cat "$SRC_DIR/.mff-patches" 2>/dev/null)" != "$stamp" ]]; then
@@ -99,7 +99,7 @@ build_abi() {
       [[ -n "$flag" ]] && extra_conf+=($flag)
     done
   fi
-  # 外部ライブラリの環境変数 (CC 等) を FFmpeg の configure に持ち込まない
+  # Do not carry the external libraries' environment (CC, ...) into FFmpeg's configure
   unset CC CXX AR RANLIB NM STRIP LD CFLAGS CXXFLAGS LDFLAGS
 
   local build="$CACHE/build/$FLAVOR/$abi"
@@ -107,8 +107,8 @@ build_abi() {
   [[ $CLEAN == 1 ]] && rm -rf "$build"
   mkdir -p "$build" "$out" "$deps_prefix/lib/pkgconfig"
 
-  # ビルド環境の絶対パスがバイナリ (configuration 文字列や __FILE__) に残らないよう、
-  # PATH 上のラッパー経由でコンパイラを呼び、-ffile-prefix-map でパスを置き換える
+  # Keep absolute paths of the build environment out of the binaries (configuration string, __FILE__):
+  # call the compilers through wrappers on PATH and rewrite paths with -ffile-prefix-map
   local wrap="$CACHE/wrap/$abi"
   mkdir -p "$wrap"
   local cc="mff-${triple}-clang"
@@ -156,9 +156,9 @@ WRAP
   package "$abi" "$build" "$out" "$deps_prefix"
 }
 
-# fftools のオブジェクトを 1 ツール = 1 再配置可能オブジェクトにまとめる。
-# - main を <tool>_main にリネーム
-# - <tool>_main 以外のシンボルはローカル化 (ffmpeg と ffprobe の cmdutils 等の衝突を防ぐ)
+# Merges the fftools objects into one relocatable object per tool.
+# - renames main to <tool>_main
+# - localizes every symbol except <tool>_main (avoids clashes such as cmdutils between ffmpeg and ffprobe)
 package() {
   local abi="$1" build="$2" out="$3" deps_prefix="$4"
   local ld="$TC/bin/ld.lld" objcopy="$TC/bin/llvm-objcopy"
@@ -167,12 +167,12 @@ package() {
   mkdir -p "$out/lib" "$out/fftools"
   cp -r "$build/install/include" "$out/include"
   cp "$build/install/lib/"*.a "$out/lib/"
-  # 外部ライブラリの静的ライブラリ (pthread / rt の空スタブは除く)
+  # Static libraries of the external libraries (except the empty pthread / rt stubs)
   find "$deps_prefix/lib" -maxdepth 1 -name '*.a' ! -name libpthread.a ! -name librt.a ! -name libstdc++.a \
     -exec cp {} "$out/lib/" \;
 
   for tool in ffmpeg ffprobe; do
-    # FFmpeg の Makefile から実際のオブジェクト一覧を取り出す
+    # Take the actual object list from FFmpeg's Makefile
     local objs list=()
     objs=$(make -s -C "$build" -f Makefile -f "$HERE/print-var.mk" "print-OBJS-$tool")
     for o in $objs; do list+=("$build/$o"); done
@@ -181,8 +181,8 @@ package() {
     "$objcopy" --keep-global-symbol="${tool}_main" "$out/fftools/$tool.o"
   done
 
-  # アプリ側でリンクする時に必要なライブラリ (pkg-config の Libs.private 相当)。
-  # libav* 自身・C++ ランタイム (AGP 側の c++_static で入る)・bionic に含まれるものは除く
+  # Libraries the app needs at link time (like Libs.private of pkg-config),
+  # excluding libav* itself, the C++ runtime (provided by c++_static in AGP) and what bionic includes
   PKG_CONFIG_LIBDIR="$build/install/lib/pkgconfig:$deps_prefix/lib/pkgconfig" \
     pkg-config --static --libs-only-l libavdevice libavfilter libavformat libavcodec \
       libswresample libswscale libavutil \

@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** 外部ライブラリ・Android 固有の入出力が実際に動くこと */
+/** External libraries and Android-specific I/O actually work */
 @RunWith(AndroidJUnit4::class)
 class FeatureTest {
 
@@ -22,17 +22,17 @@ class FeatureTest {
     fun externalFiltersAndProtocolsAvailable() = runBlocking {
         val filters = run("ffmpeg -hide_banner -filters").stdout
         for (f in listOf("subtitles", "ass", "drawtext", "zscale", "vidstabdetect", "vidstabtransform", "rubberband")) {
-            assertTrue("filter $f がない", Regex("\\s$f\\s").containsMatchIn(filters))
+            assertTrue("filter $f missing", Regex("\\s$f\\s").containsMatchIn(filters))
         }
         val protocols = run("ffmpeg -hide_banner -protocols").stdout
         for (p in listOf("https", "tls", "srt", "content")) {
-            assertTrue("protocol $p がない", Regex("\\s$p\\b").containsMatchIn(protocols))
+            assertTrue("protocol $p missing", Regex("\\s$p\\b").containsMatchIn(protocols))
         }
         val demuxers = run("ffmpeg -hide_banner -demuxers").stdout
-        assertTrue("dash demuxer (libxml2) がない", Regex("\\sdash\\s").containsMatchIn(demuxers))
+        assertTrue("dash demuxer (libxml2) missing", Regex("\\sdash\\s").containsMatchIn(demuxers))
     }
 
-    /** fontconfig 経由でシステムフォントを使った文字描画 (日本語を含む) */
+    /** Text drawing with system fonts through fontconfig (including Japanese) */
     @Test
     fun drawtextWithSystemFonts() = runBlocking {
         val out = File(context.cacheDir, "drawtext.png")
@@ -45,7 +45,7 @@ class FeatureTest {
         assertTrue(out.length() > 1000)
     }
 
-    /** libass による字幕の焼き込み */
+    /** Burning in subtitles with libass */
     @Test
     fun burnInSubtitles() = runBlocking {
         val srt = File(context.cacheDir, "sub.srt").apply {
@@ -57,26 +57,26 @@ class FeatureTest {
                 "-vf subtitles=${srt.absolutePath} -c:v libx264 -preset ultrafast ${out.absolutePath}",
         )
         assertEquals(r.log, 0, r.returnCode)
-        // 日本語のグリフは CJK フォントへのフォールバックで描画される
+        // Japanese glyphs are drawn through fallback to the CJK font
         assertTrue(r.log, !r.log.contains("fontselect: failed"))
         assertTrue(r.log, r.log.contains("NotoSansCJK") || r.log.contains("NotoSerifCJK"))
-        assertTrue("Unicode 改行 (libunibreak) が無効", !r.log.contains("ASS_FEATURE_WRAP_UNICODE"))
+        assertTrue("Unicode line breaking (libunibreak) disabled", !r.log.contains("ASS_FEATURE_WRAP_UNICODE"))
     }
 
-    /** Android の CA 証明書ストアで TLS 証明書を検証できること (ネットワークがある時だけ) */
+    /** TLS certificates verify against the Android CA store (only with a network) */
     @Test
     fun httpsWithCertificateVerification() = runBlocking {
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        assumeTrue("ネットワークなし", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+        assumeTrue("no network", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
         val r = run("ffprobe -v error -tls_verify 1 -show_entries stream=codec_name -of csv=p=0 https://ffmpeg.org/favicon.ico")
         assertEquals(r.log, 0, r.returnCode)
         assertTrue(r.log, !r.log.contains("certificate verify failed"))
     }
 
     /**
-     * content:// への書き込みと読み込み (MediaStore 経由)。
-     * URI には拡張子が無いので、出力形式は -f で明示する必要がある。
+     * Writing to and reading from content:// (through MediaStore).
+     * URIs have no extension, so the output format must be given with -f.
      */
     @Test
     fun contentUriRoundTrip() = runBlocking {

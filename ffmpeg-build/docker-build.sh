@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Docker の中で build.sh を実行する (引数はそのまま build.sh に渡す)。
+# Runs build.sh inside Docker (arguments are passed to build.sh as they are).
 #   ./docker-build.sh --abi arm64-v8a
-# コンテナ内のパスは /work/... なので、ホストのユーザー名などがバイナリに残らない。
+# Paths inside the container are /work/..., so host user names and such do not end up in the binaries.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

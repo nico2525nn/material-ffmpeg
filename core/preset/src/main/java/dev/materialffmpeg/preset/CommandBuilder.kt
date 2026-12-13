@@ -3,33 +3,33 @@ package dev.materialffmpeg.preset
 import kotlin.math.roundToLong
 
 /**
- * [OutputSettings] を ffmpeg の引数に変換する。
- * 自動で足すもの (HW エンコーダの codec_name / operating_rate、色タグの補正など) もすべて引数に現れるので、
- * 生成されたコマンドを見れば何が起きるか分かる。
+ * Converts [OutputSettings] into ffmpeg arguments.
+ * Everything added automatically (codec_name / operating_rate for HW encoders, color tag fixes, ...) shows up
+ * in the arguments, so the generated command tells exactly what will happen.
  */
 class CommandBuilder(private val hw: HardwareEncoders) {
 
     data class Result(
         val args: List<String>,
         val output: OutputSpec,
-        /** 実行できない理由 (空なら実行可能) */
-        val problems: List<String>,
+        /** Reasons the command cannot run (empty = runnable) */
+        val problems: List<Problem>,
     )
 
     fun build(s: OutputSettings, info: MediaInfo, input: String, output: String, extraArgs: List<String> = emptyList()): Result {
-        val problems = mutableListOf<String>()
+        val problems = mutableListOf<Problem>()
         val c = s.container
         val v = info.video
         val video = if (c.audioOnly || v == null) VideoSettings.Disabled else s.video
         val audio = if (!info.hasAudio) AudioSettings.Disabled else s.audio
-        if (video == VideoSettings.Disabled && audio == AudioSettings.Disabled) problems += "出力するストリームがありません"
+        if (video == VideoSettings.Disabled && audio == AudioSettings.Disabled) problems += Problem.NoStreams
 
         val args = mutableListOf("-y")
         s.startUs?.let { args += listOf("-ss", time(it)) }
         s.endUs?.let { args += listOf("-to", time(it)) }
         args += listOf("-i", input)
 
-        // マッピング: MKV に全部コピーする時は字幕・添付も含めて全部
+        // Mapping: when copying everything into MKV, include subtitles and attachments too
         if (c == Container.MKV && video == VideoSettings.Copy && audio == AudioSettings.Copy) {
             args += listOf("-map", "0")
         } else {
@@ -40,7 +40,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         when (video) {
             VideoSettings.Disabled -> args += "-vn"
             VideoSettings.Copy -> {
-                if (v != null && v.codec !in videoCodecsFor(c)) problems += "${c.label} に ${v.codec} はコピーできません"
+                if (v != null && v.codec !in videoCodecsFor(c)) problems += Problem.CannotCopy(c, listOf(v.codec))
                 args += listOf("-c:v", "copy")
                 if (v?.codec == "hevc" && c.isQuickTime) args += listOf("-tag:v", "hvc1")
             }
@@ -52,11 +52,11 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             AudioSettings.Disabled -> args += "-an"
             AudioSettings.Copy -> {
                 val bad = info.audio.map { it.codec }.filter { it !in audioCodecsFor(c) }
-                if (bad.isNotEmpty()) problems += "${c.label} に ${bad.distinct().joinToString()} はコピーできません"
+                if (bad.isNotEmpty()) problems += Problem.CannotCopy(c, bad.distinct())
                 args += listOf("-c:a", "copy")
             }
             is AudioSettings.Encode -> {
-                if (audio.encoder.ffName !in audioEncodersFor(c)) problems += "${c.label} に ${audio.encoder.label} は入りません"
+                if (audio.encoder.ffName !in audioEncodersFor(c)) problems += Problem.NotAllowed(c, audio.encoder.label)
                 args += listOf("-c:a", audio.encoder.ffName)
                 if (!audio.encoder.lossless) args += listOf("-b:a", "${audio.bitrateKbps}k")
                 audio.channels?.let { args += listOf("-ac", it.toString()) }
@@ -74,23 +74,23 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         if ((s.startUs != null || s.endUs != null) && (video == VideoSettings.Copy || audio == AudioSettings.Copy)) {
             args += listOf("-avoid_negative_ts", "make_zero")
         }
-        if (s.startUs != null && s.endUs != null && s.endUs <= s.startUs) problems += "終了が開始より前です"
+        if (s.startUs != null && s.endUs != null && s.endUs <= s.startUs) problems += Problem.EndBeforeStart
         if (c.isQuickTime || c == Container.M4A) args += listOf("-movflags", "+faststart")
         args += extraArgs
         args += listOf("-f", c.muxer, output)
         return Result(args, OutputSpec(c.ext, c.mime, c.muxer, c.kind), problems)
     }
 
-    private fun encodeVideo(e: VideoSettings.Encode, v: VideoStream, c: Container, problems: MutableList<String>): List<String> {
-        if (e.encoder.codec !in videoCodecsForEncode(c)) problems += "${c.label} に ${e.encoder.codec.label} は入りません"
+    private fun encodeVideo(e: VideoSettings.Encode, v: VideoStream, c: Container, problems: MutableList<Problem>): List<String> {
+        if (e.encoder.codec !in videoCodecsForEncode(c)) problems += Problem.NotAllowed(c, e.encoder.codec.label)
         val (w, h) = outputSize(v, e.height)
         val fps = e.fps ?: v.fps
         val hwEnc = if (e.encoder.hardware) hw.find(e.encoder.codec, w, h, fps, e.mode, e.tenBit) else null
         val tenBit = e.tenBit && e.encoder.supports10Bit && (!e.encoder.hardware || hwEnc?.tenBit == true)
-        if (e.tenBit && !tenBit) problems += "${e.encoder.ffName} はこの端末で 10bit を出せません"
+        if (e.tenBit && !tenBit) problems += Problem.NoTenBit(e.encoder.ffName)
         val out = mutableListOf<String>()
 
-        // フィルタ: HDR → SDR (8bit 出力時)、不正な色タグの補正、スケール、fps、ピクセルフォーマット
+        // Filters: HDR -> SDR (for 8-bit output), invalid color tag fix, scale, fps, pixel format
         val chain = buildList {
             when {
                 v.isHdr && !tenBit -> addAll(listOf(
@@ -101,7 +101,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             }
             if (e.height != null && e.height != v.displayHeight) add("scale=-2:${e.height}:flags=bicubic")
             if (e.fps != null) add("fps=${trimNumber(e.fps)}")
-            // MediaCodec の 10bit 入力は P010 (半精度ではなく上位 10bit 詰め)
+            // MediaCodec takes 10-bit input as P010 (MSB-aligned 10 bits)
             add(when { !tenBit -> "format=yuv420p"; e.encoder.hardware -> "format=p010le"; else -> "format=yuv420p10le" })
         }
         out += listOf("-vf", chain.joinToString(","))
@@ -109,9 +109,9 @@ class CommandBuilder(private val hw: HardwareEncoders) {
 
         if (e.encoder.hardware) {
             if (hwEnc == null) {
-                problems += "この端末で使える ${e.encoder.codec.label} の HW エンコーダがありません (${w}×$h, ${e.mode.label})"
+                problems += Problem.NoHardwareEncoder(e.encoder.codec, w, h, e.mode)
             } else {
-                // ソフトウェア実装 (c2.android.*) を避けるため実装名を指定する
+                // Pin the implementation to avoid the software one (c2.android.*)
                 out += listOf("-codec_name", hwEnc.name)
             }
             val kbps = hwEnc?.maxBitrateKbps?.let { e.bitrateKbps.coerceAtMost(it) } ?: e.bitrateKbps
@@ -121,7 +121,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
                 else -> out += listOf("-bitrate_mode", "vbr", "-b:v", "${kbps}k")
             }
             if (tenBit && e.encoder.codec == VideoCodec.HEVC) out += listOf("-profile:v", "main10")
-            // 付けないと省電力クロックで実時間程度の速度になる (240 で十分、大きすぎると EINVAL)
+            // Without this the encoder runs at power-saving clocks, about real time (240 is enough; too large gives EINVAL)
             out += listOf("-operating_rate", "240", "-g", (fps * 2).roundToLong().coerceAtLeast(1).toString())
         } else {
             e.preset?.let {
@@ -142,8 +142,8 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             }
         }
 
-        // HW エンコーダには色タグを明示する (Qualcomm は指定しないと ycgco/log316 という不正な値を書く)。
-        // SW エンコーダはフレームの色情報を FFmpeg が自動で引き継ぐので付けない
+        // Set color tags explicitly for HW encoders (Qualcomm writes invalid ycgco/log316 otherwise).
+        // SW encoders get the frame color info from FFmpeg automatically, so leave them alone
         if (e.encoder.hardware) {
             val keep = v.hasValidColorTags && !v.isHdr
             out += listOf(
@@ -176,7 +176,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
     private fun options(o: Map<String, String>) = o.flatMap { (k, v) -> listOf("-$k", v) }
 
     companion object {
-        /** ファイルを開いた直後の設定: 入れ物は入力に近いもの、映像・音声はコピー */
+        /** Settings right after opening a file: a container close to the input, video and audio copied */
         fun defaults(info: MediaInfo): OutputSettings {
             val v = info.video
             if (v == null) {
@@ -203,7 +203,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             return OutputSettings(container, video, audio)
         }
 
-        /** エンコーダを選んだ時の初期値 (ビットレートは解像度と fps からの目安、元のビットレートを上限) */
+        /** Defaults when an encoder is picked (bitrate estimated from resolution and fps, capped at the source bitrate) */
         fun defaultEncode(encoder: VideoEncoder, v: VideoStream, height: Int? = null): VideoSettings.Encode {
             val (w, h) = outputSize(v, height)
             val bpp = when (encoder.codec) { VideoCodec.H264 -> 0.1; VideoCodec.HEVC -> 0.07; VideoCodec.AV1 -> 0.055; VideoCodec.VP9 -> 0.065 }
@@ -272,11 +272,32 @@ class CommandBuilder(private val hw: HardwareEncoders) {
     }
 }
 
-/** 何でも含む集合 (MKV 用) */
+/** A set that contains everything (for MKV) */
 private object AnyCodec : Set<String> {
     override val size = Int.MAX_VALUE
     override fun contains(element: String) = true
     override fun containsAll(elements: Collection<String>) = true
     override fun isEmpty() = false
     override fun iterator(): Iterator<String> = emptyList<String>().iterator()
+}
+
+/** Why a command cannot run. The app turns these into localized messages */
+sealed interface Problem {
+    /** Neither video nor audio is output */
+    data object NoStreams : Problem
+
+    /** These source codecs cannot be stream-copied into [container] */
+    data class CannotCopy(val container: Container, val codecs: List<String>) : Problem
+
+    /** [codec] (an encoder or codec label) cannot go into [container] */
+    data class NotAllowed(val container: Container, val codec: String) : Problem
+
+    /** The end of the range is not after its start */
+    data object EndBeforeStart : Problem
+
+    /** [encoder] cannot produce 10-bit output on this device */
+    data class NoTenBit(val encoder: String) : Problem
+
+    /** No usable HW encoder for [codec] at this size and rate control on this device */
+    data class NoHardwareEncoder(val codec: VideoCodec, val width: Int, val height: Int, val mode: RateMode) : Problem
 }

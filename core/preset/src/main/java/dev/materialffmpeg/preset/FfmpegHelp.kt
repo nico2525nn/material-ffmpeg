@@ -1,13 +1,13 @@
 package dev.materialffmpeg.preset
 
-/** `ffmpeg -encoders` の 1 行 */
+/** One line of `ffmpeg -encoders` */
 data class EncoderEntry(val type: Char, val name: String, val description: String, val experimental: Boolean) {
     val isVideo get() = type == 'V'
     val isAudio get() = type == 'A'
     val isHardware get() = name.endsWith("_mediacodec")
 }
 
-/** `-h encoder=xxx` の AVOption 1 つ */
+/** One AVOption from `-h encoder=xxx` */
 data class AvOption(
     val name: String,
     val type: String,
@@ -15,7 +15,7 @@ data class AvOption(
     val default: String?,
     val min: String?,
     val max: String?,
-    /** 名前付き定数 (選択肢)。値と説明 */
+    /** Named constants (choices): value and description */
     val constants: List<Pair<String, String>>,
 )
 
@@ -27,7 +27,7 @@ data class EncoderHelp(
     val options: List<AvOption>,
 )
 
-/** ffmpeg 自身の出力 (-encoders / -h encoder=) を読む。GUI の選択肢をビルドから動的に作るため */
+/** Parses ffmpeg's own output (-encoders / -h encoder=) so the GUI choices come from the actual build */
 object FfmpegHelp {
 
     private val ENCODER_LINE = Regex("""^\s([VAS])([F.])([S.])([X.])([B.])([D.])\s+(\S+)\s+(.*)$""")

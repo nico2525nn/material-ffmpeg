@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mff_engine_channel">処理中のジョブ</string>
+    <string name="mff_engine_running">FFmpeg を実行中</string>
+</resources>

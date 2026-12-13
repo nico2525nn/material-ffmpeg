@@ -23,13 +23,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 同梱ソフトウェアとライセンス (assets/THIRD_PARTY_NOTICES.txt = リポジトリ直下のものをビルド時にコピー) */
+/** Bundled software and licenses (assets/THIRD_PARTY_NOTICES.txt, copied from the repository root at build time) */
 @Composable
 fun LicenseScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
@@ -44,9 +45,9 @@ fun LicenseScreen(onBack: () -> Unit) {
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る") }
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back)) }
                 Column {
-                    Text("ライセンス", style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.licenses), style = MaterialTheme.typography.titleLarge)
                     Text("Material FFmpeg ${version.orEmpty()} · GPL-3.0", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

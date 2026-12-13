@@ -12,6 +12,7 @@ import dev.materialffmpeg.preset.EncoderHelp
 import dev.materialffmpeg.preset.HwEncoder
 import dev.materialffmpeg.preset.MediaInfo
 import dev.materialffmpeg.preset.OutputSettings
+import dev.materialffmpeg.preset.Problem
 import dev.materialffmpeg.preset.VideoCodec
 import dev.materialffmpeg.preset.VideoEncoder
 import dev.materialffmpeg.preset.VideoSettings
@@ -31,8 +32,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val probing get() = info == null && error == null
     }
 
-    /** 生成されるコマンド ({in} / {out.拡張子} 付き) と、実行できない理由 */
-    data class Preview(val command: String, val problems: List<String>)
+    /** The generated command (with {in} / {out.ext}) and the reasons it cannot run */
+    data class Preview(val command: String, val problems: List<Problem>, val extraOptionsError: CommandLine.ParseException?) {
+        val runnable get() = problems.isEmpty() && extraOptionsError == null
+    }
 
     private val jobs = (app as MaterialFfmpegApp).jobs
     val job = jobs.state
@@ -46,7 +49,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val command = MutableStateFlow("ffmpeg -i {in} -c:v libx264 -preset veryfast -crf 23 -c:a aac {out.mp4}")
 
-    /** HW 自己診断の結果が変わったらコマンドも作り直す */
+    /** Rebuild the command when the HW self-test results change */
     val hwTesting = jobs.hwTesting
     val hwResults = jobs.hwEncoders.results
 
@@ -55,23 +58,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings ?: return@combine null
         val extra = runCatching { CommandLine.tokenize(settings.extraArgs) }
         val r = jobs.builder.build(settings, info, "{in}", "{out.${settings.container.ext}}", extra.getOrDefault(emptyList()))
-        val problems = r.problems + listOfNotNull(extra.exceptionOrNull()?.let { "追加オプション: ${it.message}" })
-        Preview("ffmpeg " + CommandLine.join(r.args), problems)
+        Preview("ffmpeg " + CommandLine.join(r.args), r.problems, extra.exceptionOrNull() as? CommandLine.ParseException)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** この端末で使える HW エンコーダ (入力の解像度で判定) */
+    /** Whether this device has a usable HW encoder (judged at the input resolution) */
     fun hardwareAvailable(codec: VideoCodec): Boolean {
         val v = _input.value?.info?.video ?: return false
         return hwFor(codec) != null
     }
 
-    /** 入力の解像度で使える HW エンコーダ (自己診断で失敗したレート制御・10bit は除かれている) */
+    /** HW encoder usable at the input resolution (rate controls / 10-bit that failed the self-test are excluded) */
     fun hwFor(codec: VideoCodec): HwEncoder? {
         val v = _input.value?.info?.video ?: return null
         return jobs.hwEncoders.find(codec, v.displayWidth, v.displayHeight, v.fps, null, false)
     }
 
-    // --- 全エンコーダ (ffmpeg -encoders) と各エンコーダの AVOption ----------------------
+    // --- All encoders (ffmpeg -encoders) and the AVOptions of each ----------------------
 
     private val _encoders = MutableStateFlow<List<EncoderEntry>>(emptyList())
     val encoders: StateFlow<List<EncoderEntry>> = _encoders.asStateFlow()
@@ -96,7 +98,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 任意の映像エンコーダに切り替える (解像度と fps は引き継ぐ) */
+    /** Switches to any video encoder (keeps resolution and fps) */
     fun setCustomVideo(encoder: String) = update { s ->
         val (h, f) = when (val v = s.video) {
             is VideoSettings.Encode -> v.height to v.fps
@@ -138,7 +140,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _input.value = Input(file, info = info)
                     _settings.value = CommandBuilder.defaults(info)
                 }
-                .onFailure { _input.value = Input(file, error = it.message ?: "読み込めませんでした") }
+                .onFailure { _input.value = Input(file, error = it.message.orEmpty()) } // blank = generic message in the UI
         }
     }
 
@@ -151,7 +153,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun update(transform: (OutputSettings) -> OutputSettings) = _settings.update { it?.let(transform) }
 
-    /** 映像のコーデックを選ぶ。null = コピー。HW エンコーダがあれば HW を初期値にする */
+    /** Picks the video codec. null = copy. Defaults to the HW encoder when there is one */
     fun setVideoCodec(codec: VideoCodec?) {
         val v = _input.value?.info?.video ?: return
         update { s ->
@@ -186,7 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         jobs.runSettings(input.file, info, s, runCatching { CommandLine.tokenize(s.extraArgs) }.getOrDefault(emptyList()))
     }
 
-    /** HW エンコーダで失敗した時: 同じコーデックの SW エンコーダに切り替えて再実行 */
+    /** After a HW encoder failure: switch to the SW encoder of the same codec and run again */
     fun retryWithSoftware() {
         val e = _settings.value?.video as? VideoSettings.Encode ?: return
         VideoEncoder.forCodec(e.encoder.codec).firstOrNull { !it.hardware }?.let { setVideoEncoder(it) }
@@ -194,7 +196,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         run()
     }
 
-    /** 生成したコマンドをコマンド画面で編集する */
+    /** Edits the generated command in the command screen */
     fun editInCommand() {
         preview.value?.let { command.value = it.command }
     }

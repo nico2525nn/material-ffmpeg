@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
-    // 画面が見えている間はエンジンを温めておく (起動の約 1 秒を隠す)
+    // Keep the engine warm while visible (hides the ~1 s startup)
     override fun onStart() {
         super.onStart()
         jobs.prewarm()
@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    /** 他のアプリからの共有 (ACTION_SEND) / 開く (ACTION_VIEW) */
+    /** Share (ACTION_SEND) / open (ACTION_VIEW) from other apps */
     private fun handle(intent: Intent?) {
         val uri = when (intent?.action) {
             Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
@@ -74,7 +74,7 @@ private fun App(vm: MainViewModel) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::open) }
     val pickMedia = { pick.launch(arrayOf("video/*", "audio/*", "image/*", "application/octet-stream")) }
 
-    // 実行中の通知 (Android 13+) は最初のジョブの時に 1 回だけ許可を求める。拒否されてもジョブは動く
+    // Ask for the progress notification permission (Android 13+) once, at the first job. Jobs run even if denied
     val context = LocalContext.current
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val askNotifications = {

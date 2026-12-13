@@ -8,17 +8,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 開発用: 任意のコマンドを画面を出さずに実行する (scripts/devrun.sh から使う)。
+ * For development: runs any command headlessly (used by scripts/devrun.sh).
  *   adb shell am instrument -w -e class dev.materialffmpeg.engine.DevRunTest -e cmd "ffmpeg -version" \
  *     dev.materialffmpeg.engine.test/androidx.test.runner.AndroidJUnitRunner
- * cmd が無ければスキップする (通常のテスト実行では何もしない)。
+ * Skipped without a cmd argument (does nothing in a normal test run).
  */
 @RunWith(AndroidJUnit4::class)
 class DevRunTest {
     @Test
     fun run() = runBlocking {
         val cmd = InstrumentationRegistry.getArguments().getString("cmd")
-        assumeTrue("cmd 引数がないのでスキップ", !cmd.isNullOrBlank())
+        assumeTrue("no cmd argument, skipping", !cmd.isNullOrBlank())
         run(cmd!!)
         Unit
     }

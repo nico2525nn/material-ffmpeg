@@ -6,13 +6,13 @@ local.properties
 .idea/
 .cxx/
 captures/
-# FFmpeg ビルドのキャッシュと成果物 (build.sh で再生成できる)
+# FFmpeg build cache and outputs (build.sh regenerates them)
 ffmpeg-build/.cache/
 native/prebuilt/
-# リリース署名の設定と鍵 (絶対にコミットしない)
+# Release signing settings and keys (never commit these)
 keystore.properties
 *.jks
 *.keystore
 
-# エージェント向けの手元メモ (公開しない)
+# Local notes for agents (not published)
 AGENTS.md

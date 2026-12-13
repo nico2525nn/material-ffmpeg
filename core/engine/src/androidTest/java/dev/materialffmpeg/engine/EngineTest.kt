@@ -11,7 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** エンジンの基本動作 (どの端末・エミュレータでも通るもの) */
+/** Basic engine behavior (passes on any device or emulator) */
 @RunWith(AndroidJUnit4::class)
 class EngineTest {
 
@@ -22,7 +22,7 @@ class EngineTest {
         assertTrue(r.log, r.log.contains("ffmpeg version 9."))
     }
 
-    /** 1 ジョブごとにプロセスが作り直され、連続実行できること */
+    /** The process is recreated for every job, and jobs can run back to back */
     @Test
     fun consecutiveRuns() = runBlocking {
         repeat(3) {
@@ -57,7 +57,7 @@ class EngineTest {
         assertTrue(r.returnCode != 0)
     }
 
-    /** SIGINT による正常キャンセルで、途中までの出力が正しく閉じられること */
+    /** A graceful cancel (SIGINT) properly finalizes the partial output */
     @Test
     fun gracefulCancelFinalizesOutput() = runBlocking {
         val out = File(context.cacheDir, "cancel.mkv").apply { delete() }
@@ -70,21 +70,21 @@ class EngineTest {
         assertTrue(probe.stdout, probe.stdout.trim().toDouble() > 0.5)
     }
 
-    /** 終了コードが 0 でも、何もエンコードされなかったことを検知できること */
+    /** Detects that nothing was encoded even when the exit code is 0 */
     @Test
     fun emptyOutputIsDetected() = runBlocking {
         val out = File(context.cacheDir, "empty.mkv")
-        // 入力は 1 秒、出力は 5 秒目から → 何もエンコードされない
+        // The input is 1 s long and the output starts at 5 s, so nothing gets encoded
         val r = run("ffmpeg -y -t 1 -f lavfi -i testsrc2=s=320x240 -ss 5 -c:v mpeg4 ${out.absolutePath}")
         assertEquals(r.log, 0, r.returnCode)
         assertTrue(r.log, r.emptyOutput)
     }
 
-    /** 進捗が止まったら Stalled が届き、キャンセルできること */
+    /** Stalled arrives when progress stops, and the job can be cancelled */
     @Test
     fun stallIsDetected() = runBlocking {
         val out = File(context.cacheDir, "stall.mkv")
-        // -re で 10 秒に 1 フレームしか来ない入力 → 出力の時刻がしばらく進まない
+        // With -re the input yields one frame every 10 s, so the output time does not advance for a while
         val job = launch {
             delay(8_000)
             EngineClient.get(context).cancel(graceful = true)
@@ -95,13 +95,13 @@ class EngineTest {
         assertFalse(r.crashed)
     }
 
-    /** 外部ライブラリが組み込まれていること (gpl フレーバー) */
+    /** External libraries are built in (gpl flavor) */
     @Test
     fun externalEncodersAvailable() = runBlocking {
         val r = run("ffmpeg -hide_banner -encoders")
         assertEquals(0, r.returnCode)
         for (enc in listOf("libx264", "libx265", "libsvtav1", "libvpx-vp9", "libopus", "libmp3lame", "libwebp", "libvorbis")) {
-            assertTrue("$enc がない", r.stdout.contains(" $enc "))
+            assertTrue("$enc missing", r.stdout.contains(" $enc "))
         }
     }
 }

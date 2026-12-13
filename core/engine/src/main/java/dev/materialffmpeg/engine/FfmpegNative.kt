@@ -3,8 +3,8 @@ package dev.materialffmpeg.engine
 import android.content.Context
 
 /**
- * libmffengine.so への JNI 呼び出し。
- * :engine プロセスの中だけで使うこと (UI プロセスにはネイティブライブラリを読み込まない)。
+ * JNI calls into libmffengine.so.
+ * Use only inside the :engine process (the native library is never loaded into the UI process).
  */
 internal object FfmpegNative {
     init {

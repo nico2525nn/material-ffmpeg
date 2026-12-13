@@ -3,11 +3,11 @@ package dev.materialffmpeg.engine
 import android.os.SystemClock
 
 /**
- * 進捗が止まったことを検知する。
- * `-progress` のブロックは処理が止まっていても定期的に届くので、ブロックの到着ではなく
- * frame / out_time / total_size が変化したかどうかで判定する。
- * 止まっている間は [timeoutMs] ごとに [onStalled] を繰り返し呼ぶ。キャンセルするかは呼び出し側が決める
- * (ネットワーク入力の待ちなど、正当に止まることもあるため)。
+ * Detects when progress stops.
+ * `-progress` blocks keep arriving even when processing is stuck, so this looks at whether
+ * frame / out_time / total_size changed rather than at block arrival.
+ * While stuck, [onStalled] is called every [timeoutMs]. The caller decides whether to cancel
+ * (progress can legitimately stop, e.g. while waiting for network input).
  */
 internal class StallWatchdog(
     private val timeoutMs: Long,

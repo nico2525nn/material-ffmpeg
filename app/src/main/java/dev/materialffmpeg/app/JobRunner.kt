@@ -37,9 +37,10 @@ sealed interface JobState {
 
     data class Running(
         val title: String,
-        val label: String,
+        /** The encoder or program in use; null while preparing */
+        val label: String?,
         val hardware: Boolean,
-        /** 0..1。不明なら null (不確定表示) */
+        /** 0..1, or null when unknown (indeterminate) */
         val fraction: Float?,
         val speed: Double,
         val etaSec: Long?,
@@ -56,13 +57,13 @@ sealed interface JobState {
         val label: String,
     ) : JobState
 
-    /** retryWithSoftware: HW エンコーダで失敗したので、SW エンコーダでの再実行を提案できる */
+    /** retryWithSoftware: failed on a HW encoder, so a retry with the SW encoder can be offered */
     data class Failed(val title: String, val message: String, val retryWithSoftware: Boolean = false) : JobState
 }
 
 /**
- * ジョブを 1 つずつ実行する。アプリ (Application) に 1 つだけ置き、画面の再生成をまたいで続く。
- * プリセットは候補を順に試し (HW → SW)、HW の失敗・ハング・空出力は SW にフォールバックする。
+ * Runs jobs one at a time. There is a single instance in the Application, so jobs survive screen recreation.
+ * HW failures, hangs and empty outputs are reported with an offer to retry on the SW encoder.
  */
 class JobRunner(private val context: Context) {
 
@@ -75,7 +76,7 @@ class JobRunner(private val context: Context) {
     private val _state = MutableStateFlow<JobState>(JobState.Idle)
     val state: StateFlow<JobState> = _state.asStateFlow()
 
-    /** 直近のジョブのログ (コマンド画面と失敗時の表示用) */
+    /** Log of the latest job (for the command screen and failures) */
     private val _log = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = _log.asStateFlow()
 
@@ -86,7 +87,7 @@ class JobRunner(private val context: Context) {
 
     fun describe(uri: Uri): InputFile = store.describe(uri).let { (name, size) -> InputFile(uri, name, size) }
 
-    /** ffprobe でメディア情報を取る (専用プロセスで実行) */
+    /** Gets media info with ffprobe (runs in the engine process) */
     suspend fun probe(uri: Uri): MediaInfo {
         val out = StringBuilder()
         var rc: Int? = null
@@ -99,13 +100,13 @@ class JobRunner(private val context: Context) {
                     else -> Unit
                 }
             }
-        check(rc == 0) { err.toString().lines().lastOrNull { it.isNotBlank() } ?: "読み込めませんでした" }
+        check(rc == 0) { err.toString().lines().lastOrNull { it.isNotBlank() }.orEmpty() }
         return MediaInfo.parse(out.toString())
     }
 
     /**
-     * 設定どおりに 1 回だけ実行する (HW → SW の自動フォールバックはしない)。
-     * HW エンコーダで失敗した時は Failed.retryWithSoftware で再実行を提案する。
+     * Runs once with the given settings (no automatic HW -> SW fallback).
+     * On a HW encoder failure, Failed.retryWithSoftware offers a retry.
      */
     fun runSettings(input: InputFile, info: MediaInfo, settings: OutputSettings, extraArgs: List<String>) = launchJob("ffmpeg") {
         val spec = builder.build(settings, info, "", "", extraArgs).output
@@ -136,10 +137,10 @@ class JobRunner(private val context: Context) {
     }
 
     /**
-     * コマンドモード。{in} は選んだファイル、{out.拡張子} はキャッシュ上の一時ファイルに置き換え、
-     * 成功したらダウンロード (Download/MaterialFFmpeg) にコピーする。
+     * Command mode. {in} becomes the chosen file and {out.ext} a temporary file in the cache;
+     * on success the outputs are copied to Downloads (Download/MaterialFFmpeg).
      */
-    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob("コマンド") {
+    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob("command") {
         val outDir = File(context.cacheDir, "cmd").apply { deleteRecursively(); mkdirs() }
         val outputs = mutableListOf<File>()
         val expanded = Regex("""\{out\.([A-Za-z0-9]+)\}""").replace(command) { m ->
@@ -150,13 +151,13 @@ class JobRunner(private val context: Context) {
         val (program, args) = try {
             CommandLine.splitProgram(CommandLine.tokenize(expanded))
         } catch (e: CommandLine.ParseException) {
-            return@launchJob JobState.Failed("コマンド", e.message ?: "構文エラー")
+            return@launchJob JobState.Failed("command", context.getString(R.string.unterminated_quote, e.quote.toString()))
         }
         val tool = if (program == "ffprobe") Tool.FFPROBE else Tool.FFMPEG
         val started = SystemClock.elapsedRealtime()
-        val result = execute("コマンド", program ?: "ffmpeg", false, tool, args, expectedUs = info?.durationUs ?: 0)
+        val result = execute("command", program ?: "ffmpeg", false, tool, args, expectedUs = info?.durationUs ?: 0)
         if (cancelRequested) return@launchJob JobState.Idle
-        if (!result.succeeded) return@launchJob JobState.Failed("コマンド", result.message)
+        if (!result.succeeded) return@launchJob JobState.Failed("command", result.message)
 
         val saved = outputs.filter { it.exists() && it.length() > 0 }.map { f ->
             val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "application/octet-stream"
@@ -166,7 +167,7 @@ class JobRunner(private val context: Context) {
             }
         }
         val mime = outputs.firstOrNull()?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) } ?: "*/*"
-        JobState.Done("コマンド", saved, mime, input?.size ?: 0, outputs.sumOf { it.length() },
+        JobState.Done("command", saved, mime, input?.size ?: 0, outputs.sumOf { it.length() },
             SystemClock.elapsedRealtime() - started, program ?: "ffmpeg")
     }
 
@@ -175,18 +176,18 @@ class JobRunner(private val context: Context) {
         engine.cancel(graceful = true)
     }
 
-    /** 結果の表示を閉じる */
+    /** Dismisses the result */
     fun dismiss() {
         if (!busy) _state.value = JobState.Idle
     }
 
     private val _hwTesting = MutableStateFlow(false)
-    /** HW エンコーダの自己診断中 */
+    /** The HW encoder self-test is running */
     val hwTesting: StateFlow<Boolean> = _hwTesting.asStateFlow()
 
     /**
-     * まだ試していない HW エンコーダの組み合わせを、1 秒ずつ実際にエンコードして確かめる。
-     * 結果は保存され、失敗した組み合わせは以後 UI に出ない (OS 更新でやり直す)。
+     * Checks the untested HW encoder combinations by actually encoding one second with each.
+     * Results are saved and failed combinations no longer show up in the UI (redone after an OS update).
      */
     fun selfTestHardware() {
         if (_hwTesting.value) return
@@ -233,7 +234,7 @@ class JobRunner(private val context: Context) {
         return ok && !stalled && out.length() > 0
     }
 
-    // --- ビルドに入っているエンコーダとそのオプション (ffmpeg 自身に聞く) -------------------
+    // --- Encoders in the build and their options (asked from ffmpeg itself) -------------------
 
     private val helpDir by lazy {
         val stamp = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
@@ -243,10 +244,10 @@ class JobRunner(private val context: Context) {
     }
     private val helpMutex = Mutex()
 
-    /** `ffmpeg -encoders` (アプリの更新まで保存) */
+    /** `ffmpeg -encoders` (cached until the app is updated) */
     suspend fun encoders(): List<EncoderEntry> = FfmpegHelp.parseEncoders(cachedText("encoders.txt", listOf("-hide_banner", "-encoders")))
 
-    /** `ffmpeg -h encoder=名前` */
+    /** `ffmpeg -h encoder=name` */
     suspend fun encoderHelp(name: String): EncoderHelp =
         FfmpegHelp.parseEncoderHelp(name, cachedText("encoder-$name.txt", listOf("-hide_banner", "-h", "encoder=$name")))
 
@@ -262,7 +263,7 @@ class JobRunner(private val context: Context) {
                 else -> Unit
             }
         }
-        check(rc == 0) { "ffmpeg ${args.joinToString(" ")} が失敗しました" }
+        check(rc == 0) { context.getString(R.string.error_command_failed, "ffmpeg " + args.joinToString(" ")) }
         out.toString().also { f.writeText(it) }
     }
 
@@ -273,7 +274,7 @@ class JobRunner(private val context: Context) {
         if (busy) return
         cancelRequested = false
         _log.value = emptyList()
-        _state.value = JobState.Running(title, "準備中", false, null, 0.0, null, false)
+        _state.value = JobState.Running(title, null, false, null, 0.0, null, false)
         job = scope.launch {
             _state.value = try {
                 block()
@@ -302,7 +303,7 @@ class JobRunner(private val context: Context) {
                     _state.update { s -> (s as? JobState.Running)?.copy(fraction = fraction, speed = p.speed.takeIf { !it.isNaN() } ?: 0.0, etaSec = eta, stalled = false) ?: s }
                 }
                 is EngineEvent.Stalled -> if (hardware) {
-                    // HW エンコーダのハング → 打ち切る (SW での再実行は利用者が選ぶ)
+                    // HW encoder hung: stop (the user decides whether to retry on SW)
                     hwStalled = true
                     engine.cancel(graceful = false)
                 } else {
@@ -314,10 +315,10 @@ class JobRunner(private val context: Context) {
         }
         val f = finished
         return when {
-            hwStalled -> Result(false, "ハードウェアエンコーダが応答しませんでした")
-            crashed || f == null -> Result(false, "エンジンが異常終了しました")
-            f.emptyOutput -> Result(false, "出力が空でした")
-            f.returnCode != 0 -> Result(false, lastErrorLine() ?: "終了コード ${f.returnCode}")
+            hwStalled -> Result(false, context.getString(R.string.error_hw_not_responding))
+            crashed || f == null -> Result(false, context.getString(R.string.error_engine_crashed))
+            f.emptyOutput -> Result(false, context.getString(R.string.error_empty_output))
+            f.returnCode != 0 -> Result(false, lastErrorLine() ?: context.getString(R.string.error_exit_code, f.returnCode))
             else -> Result(true, "")
         }
     }

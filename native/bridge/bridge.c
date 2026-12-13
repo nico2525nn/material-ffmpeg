@@ -1,7 +1,7 @@
-// FFmpeg の fftools (ffmpeg / ffprobe) をアプリ内で関数として実行する JNI ブリッジ。
+// JNI bridge that runs the FFmpeg fftools (ffmpeg / ffprobe) as functions inside the app.
 //
-// 前提: このライブラリは専用プロセス (:engine) にだけロードされ、1 プロセスで 1 回だけ
-//       ツールを実行する。fftools はグローバル状態を持つため再実行は想定しない。
+// Assumption: this library is loaded only into the dedicated process (:engine), which runs a tool
+//             only once. fftools keeps global state, so running again is not supported.
 #include <jni.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +18,7 @@
 #define TAG "mffengine"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
-// build.sh で main からリネームされた fftools のエントリポイント
+// fftools entry points, renamed from main by build.sh
 int ffmpeg_main(int argc, char **argv);
 int ffprobe_main(int argc, char **argv);
 
@@ -28,8 +28,8 @@ static jobject g_app_ctx;
 
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void) reserved;
-    // JVM を渡しておくと MediaCodec は Java API 経由 (安定) になり、
-    // content:// プロトコルも使えるようになる。
+    // Handing over the JVM makes MediaCodec go through the Java API (stable)
+    // content:// and enables the content:// protocol.
     av_jni_set_java_vm(vm, NULL);
     return JNI_VERSION_1_6;
 }
@@ -48,7 +48,7 @@ Java_dev_materialffmpeg_engine_FfmpegNative_nativeVersion(JNIEnv *env, jclass cl
     return (*env)->NewStringUTF(env, FFMPEG_VERSION);
 }
 
-// stdout / stderr を Kotlin 側のパイプに付け替える。fd の所有権はこちらに移る。
+// Redirects stdout / stderr to the pipes on the Kotlin side. Takes ownership of the fds.
 JNIEXPORT jboolean JNICALL
 Java_dev_materialffmpeg_engine_FfmpegNative_nativeRedirectStdio(JNIEnv *env, jclass clazz,
                                                               jint out_fd, jint err_fd) {
@@ -66,7 +66,7 @@ Java_dev_materialffmpeg_engine_FfmpegNative_nativeRedirectStdio(JNIEnv *env, jcl
     return JNI_TRUE;
 }
 
-// パイプの書き込み側を閉じて、Kotlin 側の読み取りスレッドに EOF を届ける。
+// Closes the write ends of the pipes so the Kotlin reader threads see EOF.
 JNIEXPORT void JNICALL
 Java_dev_materialffmpeg_engine_FfmpegNative_nativeCloseStdio(JNIEnv *env, jclass clazz) {
     (void) env; (void) clazz;
@@ -85,7 +85,7 @@ Java_dev_materialffmpeg_engine_FfmpegNative_nativeRun(JNIEnv *env, jclass clazz,
                                                     jint tool, jobjectArray jargs) {
     (void) clazz;
     const jsize n = (*env)->GetArrayLength(env, jargs);
-    // argv[0] はプログラム名、末尾は NULL
+    // argv[0] is the program name; the array ends with NULL
     char **argv = calloc((size_t) n + 2, sizeof(char *));
     if (!argv) return -ENOMEM;
     argv[0] = strdup(tool == TOOL_FFPROBE ? "ffprobe" : "ffmpeg");
@@ -104,13 +104,13 @@ Java_dev_materialffmpeg_engine_FfmpegNative_nativeRun(JNIEnv *env, jclass clazz,
         default:           rc = -EINVAL; break;
     }
 
-    // fftools は argv を書き換えることがあるので、自分で確保した分だけ解放する
+    // fftools may rewrite argv, so free only what we allocated
     for (jsize i = 0; i < n + 1; i++) free(argv[i]);
     free(argv);
     return rc;
 }
 
-// ffmpeg の SIGINT ハンドラを起動する ('q' キー相当)。出力ファイルは正常にファイナライズされる。
+// Triggers ffmpeg's SIGINT handler (like pressing 'q'). The output files are finalized properly.
 JNIEXPORT void JNICALL
 Java_dev_materialffmpeg_engine_FfmpegNative_nativeCancel(JNIEnv *env, jclass clazz) {
     (void) env; (void) clazz;

@@ -13,8 +13,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 画面を出さずに HW 自己診断とエンコーダ一覧の取得を実機で確かめる。
- * 結果は logcat の MffHw タグに出る。
+ * Checks the HW self-test and the encoder list on a real device, headlessly.
+ * Results go to logcat with the MffHw tag.
  */
 @RunWith(AndroidJUnit4::class)
 class HwDiagnosticsTest {
@@ -24,7 +24,7 @@ class HwDiagnosticsTest {
     @Test
     fun selfTestHardware() = runBlocking {
         app.getSharedPreferences("hw_selftest", 0).edit().clear().commit()
-        val jobs = JobRunner(app) // 保存済みの結果を読み直させるため新しく作る
+        val jobs = JobRunner(app) // a fresh instance so the saved results are reloaded
         val tests = jobs.hwEncoders.allTests()
         Log.i(TAG, "tests: ${tests.joinToString { it.key }}")
         jobs.selfTestHardware()

@@ -1,10 +1,10 @@
 # shellcheck shell=bash
-# 外部ライブラリのビルドレシピ。build.sh から source される。
-# すべて静的ライブラリ (PIC) として $CACHE/deps/<abi> にインストールする。
+# Build recipes for the external libraries. Sourced by build.sh.
+# Everything is installed into $CACHE/deps/<abi> as static libraries (PIC).
 #
-# 前提の変数: CACHE, TC, NDK, ANDROID_API, JOBS, FLAVOR
+# Expected variables: CACHE, TC, NDK, ANDROID_API, JOBS, FLAVOR
 
-# --- ツールチェーン -----------------------------------------------------------
+# --- Toolchain ---------------------------------------------------------------
 
 # $1 = abi
 deps_env() {
@@ -27,7 +27,7 @@ deps_env() {
   export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
   unset PKG_CONFIG_PATH
 
-  # NDK の zlib (システムライブラリ) には .pc が無いので用意する (freetype2.pc などが Requires: zlib)
+  # The NDK zlib (a system library) has no .pc, so provide one (freetype2.pc and others Require: zlib)
   [[ -f "$PREFIX/lib/pkgconfig/zlib.pc" ]] || cat > "$PREFIX/lib/pkgconfig/zlib.pc" <<'PC'
 Name: zlib
 Description: zlib (Android NDK system library)
@@ -36,15 +36,15 @@ Libs: -lz
 Cflags:
 PC
 
-  # bionic は pthread / rt を libc に含むが、-lpthread を要求するビルドがあるので空の代替を置く。
-  # FFmpeg の configure は snappy / chromaprint で -lstdc++ を直接要求する (実体は c++_static でリンクされる)
+  # bionic has pthread / rt inside libc, but some builds ask for -lpthread, so put empty stand-ins in place.
+  # FFmpeg's configure asks for -lstdc++ directly for snappy / chromaprint (the real one is linked through c++_static)
   for stub in pthread rt stdc++; do
     [[ -f "$PREFIX/lib/lib$stub.a" ]] || "$AR" rcs "$PREFIX/lib/lib$stub.a"
   done
 }
 
-# ソースを展開して、そのディレクトリを DEP_SRC に設定する (毎回まっさらに展開する)
-# $1 = 名前
+# Extracts the source and sets DEP_SRC to its directory (always extracts fresh)
+# $1 = name
 dep_unpack() {
   local name="$1" entry url sha tarball
   for entry in "${DEPS_SOURCES[@]}"; do
@@ -62,7 +62,7 @@ dep_unpack() {
   DEP_SRC="$(find "$dest" -mindepth 1 -maxdepth 1 -type d | head -1)"
 }
 
-dep_cmake() {  # $1 = ソースディレクトリ, $2 = ビルドディレクトリ, 残り = cmake 引数
+dep_cmake() {  # $1 = source dir, $2 = build dir, rest = cmake args
   local src="$1" build="$2"; shift 2
   cmake -S "$src" -B "$build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
@@ -76,14 +76,14 @@ dep_cmake() {  # $1 = ソースディレクトリ, $2 = ビルドディレクト
     "$@"
 }
 
-dep_cmake_install() {  # $1 = ソース, 残り = cmake 引数
+dep_cmake_install() {  # $1 = source, rest = cmake args
   local src="$1"; shift
   dep_cmake "$src" "$src/_build" "$@"
   cmake --build "$src/_build" -j "$JOBS"
   cmake --install "$src/_build"
 }
 
-dep_meson_install() {  # $1 = ソース, 残り = meson 引数
+dep_meson_install() {  # $1 = source, rest = meson args
   local src="$1"; shift
   cat > "$src/cross.ini" <<EOF
 [binaries]
@@ -110,9 +110,9 @@ EOF
   ninja -C "$src/_build" -j "$JOBS" install
 }
 
-dep_autotools_install() {  # $1 = ソース, 残り = configure 引数
+dep_autotools_install() {  # $1 = source, rest = configure args
   local src="$1"; shift
-  # 古い config.sub は *-linux-android を知らないことがあるので差し替える
+  # Old config.sub may not know *-linux-android, so replace it
   find "$src" -name config.sub -exec cp /usr/share/misc/config.sub {} \;
   find "$src" -name config.guess -exec cp /usr/share/misc/config.guess {} \;
   (cd "$src" && ./configure --host="$DEP_TRIPLE" --prefix="$PREFIX" \
@@ -121,7 +121,7 @@ dep_autotools_install() {  # $1 = ソース, 残り = configure 引数
   make -C "$src" install
 }
 
-# --- レシピ ------------------------------------------------------------------
+# --- Recipes -----------------------------------------------------------------
 
 build_ogg() {
   dep_unpack ogg
@@ -171,8 +171,8 @@ build_libvpx() {
     arm64-v8a) target=arm64-linux-gcc ;;
     x86_64)    target=x86_64-linux-gcc; as=(--as=nasm) ;;
   esac
-  # android 用ターゲットは NDK の古いレイアウトを前提にしているので、
-  # linux ターゲット + NDK の clang でビルドする (実行時 CPU 判定は getauxval で動く)
+  # The android targets assume the old NDK layout, so build with the linux target
+  # and the NDK clang (runtime CPU detection works through getauxval)
   (cd "$DEP_SRC" && CROSS="" LD="$CC" ./configure --target="$target" --prefix="$PREFIX" \
      --enable-static --disable-shared --enable-pic "${as[@]}" \
      --disable-examples --disable-tools --disable-docs --disable-unit-tests \
@@ -203,13 +203,13 @@ build_x264() {
   make -C "$DEP_SRC" install-lib-static
 }
 
-# x265 は 8 / 10 / 12 bit を 1 つの libx265.a にまとめる (multilib)
+# Builds x265 8 / 10 / 12 bit into a single libx265.a (multilib)
 build_x265() {
   dep_unpack x265
   local src="$DEP_SRC/source" b="$DEP_SRC/_multi"
   local common=(-DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_PIC=ON)
-  # aarch64 のアセンブリは add_custom_command で clang++ を直接呼び、ターゲット指定が付かない。
-  # (ARM_ARGS は CMakeLists 内で上書きされるので使えない) → コマンドに --target を差し込む
+  # The aarch64 assembly calls clang++ directly through add_custom_command without a target.
+  # (ARM_ARGS is overwritten inside CMakeLists, so it cannot be used) -> inject --target into the command
   if [[ "$DEP_ABI" == arm64-v8a ]]; then
     sed -i "s|COMMAND \${CMAKE_CXX_COMPILER}|COMMAND \${CMAKE_CXX_COMPILER} --target=${DEP_TRIPLE}${ANDROID_API}|" \
       "$src/CMakeLists.txt"
@@ -239,7 +239,7 @@ END
 EOF
   )
   cmake --install "$b/8"
-  # CMake の暗黙リンクライブラリ (-l:libunwind.a 等) が "-l-l:..." という壊れた形で入るので書き直す
+  # CMake's implicit link libraries (-l:libunwind.a, ...) end up broken as "-l-l:...", so rewrite them
   sed -i 's|^Libs.private:.*|Libs.private: -lc++_static -lc++abi -lm -ldl|' "$PREFIX/lib/pkgconfig/x265.pc"
 }
 
@@ -251,7 +251,7 @@ build_expat() {
 
 build_freetype() {
   dep_unpack freetype
-  # harfbuzz とは循環依存になるので、freetype 側は harfbuzz なしでビルドする
+  # freetype and harfbuzz depend on each other, so build freetype without harfbuzz
   dep_cmake_install "$DEP_SRC" -DFT_REQUIRE_ZLIB=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON \
     -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
 }
@@ -270,12 +270,12 @@ build_harfbuzz() {
 
 build_fontconfig() {
   dep_unpack fontconfig
-  # 設定ファイルの場所は実行時に FONTCONFIG_FILE で指定する (EngineService が用意する)
+  # The config file location is given at runtime with FONTCONFIG_FILE (prepared by EngineService)
   dep_meson_install "$DEP_SRC" -Ddoc=disabled -Dtests=disabled -Dtools=disabled \
     -Dcache-build=disabled -Dnls=disabled -Dxml-backend=expat
 }
 
-# Unicode の改行規則 (スペースの無い日本語字幕の折り返しに必要)
+# Unicode line breaking rules (needed to wrap Japanese subtitles, which have no spaces)
 build_libunibreak() {
   dep_unpack libunibreak
   dep_autotools_install "$DEP_SRC"
@@ -290,7 +290,7 @@ build_libass() {
 
 build_libxml2() {
   dep_unpack libxml2
-  # minSdk 26 の bionic には iconv が無い (API 28 から) ので無効にする
+  # The bionic of minSdk 26 has no iconv (added in API 28), so disable it
   dep_cmake_install "$DEP_SRC" -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ICONV=OFF \
     -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ZLIB=OFF \
     -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_HTTP=OFF
@@ -303,14 +303,14 @@ build_openssl() {
     arm64-v8a) target=android-arm64 ;;
     x86_64)    target=android-x86_64 ;;
   esac
-  # Android のアプリプロセスは zygote から SELinux のドメイン遷移を経て作られるので AT_SECURE が立ち、
-  # OpenSSL が SSL_CERT_FILE などの環境変数を無視してしまう。環境変数はアプリ自身が設定するものなので、
-  # setuid 判定を無効にする (NativeEnvironment が SSL_CERT_FILE に Android の CA 証明書を渡す)
-  sed -i 's|return getauxval(AT_SECURE) != 0;|return 0; /* material-ffmpeg: Android アプリでは AT_SECURE を見ない */|' \
+  # Android app processes come from zygote through an SELinux domain transition, so AT_SECURE is set
+  # and OpenSSL ignores environment variables such as SSL_CERT_FILE. The app sets those variables itself,
+  # so disable the setuid check (NativeEnvironment passes the Android CA certificates in SSL_CERT_FILE)
+  sed -i 's|return getauxval(AT_SECURE) != 0;|return 0; /* material-ffmpeg: ignore AT_SECURE in Android apps */|' \
     "$DEP_SRC/crypto/uid.c"
   command grep -q 'material-ffmpeg' "$DEP_SRC/crypto/uid.c" || { echo "uid.c patch failed" >&2; return 1; }
 
-  # OpenSSL の android ターゲットは PATH 上の clang に --target を付けて使う
+  # OpenSSL's android targets use the clang on PATH with --target
   (cd "$DEP_SRC" && env -u CC -u CXX -u AR -u RANLIB -u NM -u STRIP -u LD \
      PATH="$TC/bin:$PATH" ANDROID_NDK_ROOT="$NDK" \
      ./Configure "$target" -D__ANDROID_API__="$ANDROID_API" no-shared no-tests no-docs \
@@ -337,7 +337,7 @@ build_rubberband() {
     -Dladspa=disabled -Dlv2=disabled -Dvamp=disabled -Dcmdline=disabled -Dtests=disabled
 }
 
-# --- 第 3 弾 -------------------------------------------------------------------
+# --- Batch 3 -----------------------------------------------------------------
 
 build_aom() {
   dep_unpack aom
@@ -360,7 +360,7 @@ build_kvazaar() {
 
 build_xvid() {
   dep_unpack xvid
-  # aarch64 用のアセンブリは無いので C 実装 (x86_64 も簡単のため無効化)
+  # No aarch64 assembly exists, so use the C implementation (also on x86_64, for simplicity)
   dep_autotools_install "$DEP_SRC/build/generic" --disable-assembly
   rm -f "$PREFIX"/lib/libxvidcore.so*
 }
@@ -396,16 +396,16 @@ build_lc3() {
   dep_meson_install "$DEP_SRC" -Dtools=false -Dpython=false
 }
 
-# ARIB STD-B24 字幕 (日本の放送)
+# ARIB STD-B24 subtitles (Japanese broadcasting)
 build_aribcaption() {
   dep_unpack aribcaption
   dep_cmake_install "$DEP_SRC" -DARIBCC_BUILD_TESTS=OFF -DARIBCC_SHARED_LIBRARY=OFF \
     -DARIBCC_USE_FREETYPE=ON -DARIBCC_USE_FONTCONFIG=ON
-  # 同梱の MD5_Init などが OpenSSL (libcrypto) と衝突するので名前を変える
+  # The bundled MD5_Init and friends clash with OpenSSL (libcrypto), so rename them
   dep_prefix_syms "$PREFIX/lib/libaribcaption.a" aribcc_ '^MD5_'
 }
 
-# $1 = 静的ライブラリ, $2 = 接頭辞, $3 = 対象シンボルの正規表現 (定義も参照もまとめて変える)
+# $1 = static library, $2 = prefix, $3 = regex of the symbols (renames both definitions and references)
 dep_prefix_syms() {
   local sym args=()
   while read -r sym; do args+=(--redefine-sym "$sym=$2$sym"); done < <("$NM" -g --defined-only "$1" 2>/dev/null | awk '{print $3}' | grep -E "$3" | sort -u)
@@ -435,7 +435,7 @@ build_mysofa() {
 
 build_chromaprint() {
   dep_unpack chromaprint
-  # NDK のツールチェーンは探索先を sysroot に付け替えるので、同梱の kissfft を直接指定する
+  # The NDK toolchain re-roots search paths into the sysroot, so point at the bundled kissfft directly
   dep_cmake_install "$DEP_SRC" -DFFT_LIB=kissfft -DKISSFFT_SOURCE_DIR="$DEP_SRC/src/3rdparty/kissfft" \
     -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF
 }
@@ -447,7 +447,7 @@ build_qrencode() {
 
 build_quirc() {
   dep_unpack quirc
-  # Makefile は SDL / OpenCV のデモも前提にするので、ライブラリ部分だけを直接コンパイルする
+  # The Makefile also expects the SDL / OpenCV demos, so compile just the library part directly
   local f objs=()
   for f in "$DEP_SRC"/lib/*.c; do
     "$CC" $DEP_CFLAGS -I"$DEP_SRC/lib" -c "$f" -o "${f%.c}.o"
@@ -470,7 +470,7 @@ build_libbluray() {
     -Dbdj_jar=disabled -Dfontconfig=enabled -Dfreetype=enabled -Dlibxml2=enabled
 }
 
-# CMake の暗黙リンクライブラリが "-l-l:libunwind.a" のような壊れた形で .pc に入ることがあるので取り除く
+# CMake's implicit link libraries can end up in .pc files in a broken form like "-l-l:libunwind.a"; remove them
 deps_sanitize_pc() {
   local pc
   for pc in "$PREFIX"/lib/pkgconfig/*.pc; do
@@ -478,9 +478,9 @@ deps_sanitize_pc() {
   done
 }
 
-# --- エントリポイント --------------------------------------------------------
+# --- Entry points ------------------------------------------------------------
 
-# FFmpeg の configure に渡すフラグ
+# Flags passed to FFmpeg's configure
 dep_ffmpeg_flag() {
   case "$1" in
     vorbis) echo --enable-libvorbis ;;
@@ -527,7 +527,7 @@ dep_ffmpeg_flag() {
   esac
 }
 
-# 有効な依存ライブラリ名を DEPS_ENABLED に入れる
+# Puts the names of the enabled dependencies into DEPS_ENABLED
 deps_select() {
   DEPS_ENABLED=()
   local d g skip
@@ -540,8 +540,8 @@ deps_select() {
   done
 }
 
-# $1 = abi。ビルド済み (stamp あり) のものはスキップする。
-# 失敗したものは DEPS_FAILED に入れて飛ばし (FFmpeg はそれ抜きでビルドする)、最後に一覧を出す
+# $1 = abi. Skips what is already built (has a stamp).
+# Failures go into DEPS_FAILED and are skipped (FFmpeg is built without them); the list is printed at the end
 deps_build_all() {
   deps_env "$1"
   DEPS_FAILED=()
@@ -551,8 +551,8 @@ deps_build_all() {
     if [[ -f "$stamp" ]]; then ok+=("$d"); continue; fi
     log "[$1] dep: $d"
     local logf="$DEP_BUILD_ROOT/$d.log"
-    # if の条件の中では set -e が効かない (途中の失敗を見逃す) ので、終了コードを別に取る
-    # (|| で受けても同じなので、set +e の外側で素のまま実行する)
+    # set -e has no effect inside an if condition (failures in the middle are missed), so take the exit code separately
+    # (catching it with || is the same, so run it plainly outside set +e)
     local rc
     set +e
     ( set -e; "build_$d" ) > "$logf" 2>&1

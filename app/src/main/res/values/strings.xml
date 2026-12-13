@@ -1,3 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Material FFmpeg</string>
+    <string name="app_name" translatable="false">Material FFmpeg</string>
+
+    <!-- Home screen -->
+    <string name="command">Command</string>
+    <string name="more_options">More options</string>
+    <string name="licenses">Licenses</string>
+    <string name="choose_input">Choose input</string>
+    <string name="close">Close</string>
+    <string name="could_not_read">Could not read the file</string>
+
+    <!-- Input -->
+    <string name="stream_format">Format</string>
+    <string name="stream_video">Video</string>
+    <string name="stream_audio">Audio</string>
+    <string name="stream_audio_n">Audio %1$d</string>
+    <string name="stream_subtitles">Subs</string>
+    <plurals name="subtitle_tracks">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
+
+    <!-- Output settings -->
+    <string name="group_output">Output</string>
+    <string name="group_video">Video</string>
+    <string name="group_audio">Audio</string>
+    <string name="group_range">Range</string>
+    <string name="group_command">Command</string>
+    <string name="container">Container</string>
+    <string name="container_audio_only">%1$s (audio only)</string>
+    <string name="extra_options">Extra options</string>
+    <string name="codec">Codec</string>
+    <string name="encoder">Encoder</string>
+    <string name="choice_copy">Copy</string>
+    <string name="choice_copy_codec">Copy (%1$s)</string>
+    <string name="choice_none">None</string>
+    <string name="choice_none_video">None (-vn)</string>
+    <string name="choice_none_audio">None (-an)</string>
+    <string name="choice_other_encoder">Other encoders…</string>
+    <string name="choice_auto">Auto</string>
+    <string name="choice_source">Source</string>
+    <string name="choice_source_value">Source (%1$s)</string>
+    <string name="hw_testing">Testing HW encoders… (only working combinations are kept)</string>
+    <string name="rate_control">Rate control</string>
+    <string name="quality">Quality</string>
+    <string name="quality_q">Quality (-q:v)</string>
+    <string name="bitrate">Bitrate</string>
+    <string name="bitrate_video">Bitrate (-b:v)</string>
+    <string name="bitrate_audio">Bitrate (-b:a)</string>
+    <string name="resolution">Resolution</string>
+    <string name="frame_rate">Frame rate</string>
+    <string name="channels">Channels</string>
+    <string name="channels_mono">1ch (mono)</string>
+    <string name="channels_stereo">2ch (stereo)</string>
+    <string name="sample_rate">Sample rate</string>
+    <string name="range_start">Start (-ss)</string>
+    <string name="range_end">End (-to)</string>
+
+    <!-- Encoder options and pickers -->
+    <string name="encoder_options">%1$s options</string>
+    <string name="encoder_options_add">Add (%1$d available)</string>
+    <string name="loading">Loading…</string>
+    <string name="remove">Remove</string>
+    <string name="default_value">default %1$s</string>
+    <string name="value_range">%1$s to %2$s</string>
+    <string name="set">Set</string>
+    <string name="cancel">Cancel</string>
+    <string name="video_encoders">Video encoders (%1$d)</string>
+    <string name="audio_encoders">Audio encoders (%1$d)</string>
+    <string name="experimental">(experimental)</string>
+    <string name="search">Search</string>
+
+    <!-- Command card and run bar -->
+    <string name="copy">Copy</string>
+    <string name="edit_and_run">Edit and run</string>
+    <string name="run">Run</string>
+    <string name="preparing">Preparing</string>
+    <string name="time_left">%1$s left</string>
+    <string name="stalled">stalled?</string>
+
+    <!-- Problems that keep the command from running -->
+    <string name="problem_no_streams">Nothing to output</string>
+    <string name="problem_cannot_copy">%2$s cannot be copied into %1$s</string>
+    <string name="problem_not_allowed">%1$s cannot contain %2$s</string>
+    <string name="problem_end_before_start">End is before start</string>
+    <string name="problem_no_ten_bit">%1$s cannot output 10-bit on this device</string>
+    <string name="problem_no_hw_encoder">No %1$s HW encoder available on this device (%2$d×%3$d, %4$s)</string>
+    <string name="problem_extra_options">Extra options: %1$s</string>
+    <string name="unterminated_quote">unterminated %1$s</string>
+
+    <!-- Results -->
+    <string name="done">Done</string>
+    <string name="share">Share</string>
+    <string name="open">Open</string>
+    <string name="retry_software">Retry with SW encoder</string>
+    <string name="error_hw_not_responding">The hardware encoder stopped responding</string>
+    <string name="error_engine_crashed">The engine terminated unexpectedly</string>
+    <string name="error_empty_output">The output was empty</string>
+    <string name="error_exit_code">Exit code %1$d</string>
+    <string name="error_command_failed">%1$s failed</string>
+    <string name="error_create_output">Could not create the output file</string>
+
+    <!-- Command screen -->
+    <string name="back">Back</string>
+    <string name="command_hint">{in} = chosen file, {out.ext} = output</string>
+    <string name="command_hint_input">{in} = %1$s, {out.ext} = output</string>
+    <string name="choose_file">Choose file</string>
+    <string name="change_file">Change file</string>
+    <plurals name="saved_to_downloads">
+        <item quantity="one">%1$d file saved to Downloads</item>
+        <item quantity="other">%1$d files saved to Downloads</item>
+    </plurals>
 </resources>

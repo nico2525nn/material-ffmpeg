@@ -4,13 +4,13 @@ import dev.materialffmpeg.engine.IJobCallback;
 
 interface IEngine {
     /**
-     * ツールを実行する。1 プロセスにつき 1 回だけ呼べる (2 回目は IllegalStateException)。
+     * Runs a tool. Can be called only once per process (the second call throws IllegalStateException).
      * tool: 0 = ffmpeg, 1 = ffprobe
-     * stallTimeoutMs: 進捗がこの時間進まなければ onStalled を通知する (0 = 無効)
+     * stallTimeoutMs: report onStalled when progress does not advance for this long (0 = off)
      */
     void execute(int tool, in String[] args, boolean withProgress, long stallTimeoutMs, IJobCallback callback);
 
-    /** graceful = true なら SIGINT で正常終了させ、5 秒以内に終わらなければプロセスを kill する */
+    /** graceful = true stops cleanly with SIGINT and kills the process if it has not exited within 5 s */
     void cancel(boolean graceful);
 
     String ffmpegVersion();

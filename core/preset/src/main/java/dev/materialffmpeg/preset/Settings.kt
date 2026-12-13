@@ -1,14 +1,14 @@
 package dev.materialffmpeg.preset
 
-/** 出力の設定。GUI はこれを編集し、[CommandBuilder] が ffmpeg の引数に変換する */
+/** Output settings. The GUI edits these and [CommandBuilder] turns them into ffmpeg arguments */
 data class OutputSettings(
     val container: Container,
     val video: VideoSettings,
     val audio: AudioSettings,
-    /** 入力の範囲 (null = 先頭 / 末尾) */
+    /** Input range (null = start / end of the input) */
     val startUs: Long? = null,
     val endUs: Long? = null,
-    /** 出力の直前に追加する任意の引数 */
+    /** Arbitrary arguments added right before the output */
     val extraArgs: String = "",
 )
 
@@ -41,7 +41,7 @@ enum class VideoEncoder(
     val ffName: String,
     val codec: VideoCodec,
     val hardware: Boolean,
-    /** -preset の候補 (SW のみ) */
+    /** -preset choices (SW only) */
     val presets: List<String> = emptyList(),
     val defaultPreset: String? = null,
     val qualityRange: IntRange = 0..51,
@@ -59,7 +59,7 @@ enum class VideoEncoder(
     val rateModes: List<RateMode>
         get() = if (hardware) listOf(RateMode.VBR, RateMode.CBR, RateMode.CQ) else listOf(RateMode.CRF, RateMode.VBR, RateMode.CBR)
 
-    /** 10bit 出力に対応しうるか (HW は端末次第なので HardwareEncoders で確認する) */
+    /** Whether 10-bit output may be supported (for HW it depends on the device; ask HardwareEncoders) */
     val supports10Bit get() = codec != VideoCodec.H264
 
     companion object {
@@ -75,19 +75,19 @@ sealed interface VideoSettings {
     data class Encode(
         val encoder: VideoEncoder,
         val mode: RateMode,
-        /** CRF / CQ の値 */
+        /** CRF / CQ value */
         val quality: Int,
         val bitrateKbps: Int,
         val preset: String?,
-        /** null = 元のまま */
+        /** null = keep the source */
         val height: Int? = null,
         val fps: Double? = null,
         val tenBit: Boolean = false,
-        /** エンコーダ固有の AVOption (-名前 値) */
+        /** Encoder-specific AVOptions (-name value) */
         val options: Map<String, String> = emptyMap(),
     ) : VideoSettings
 
-    /** 任意のエンコーダ (ffmpeg -encoders の全部)。設定は汎用のものと AVOption だけ */
+    /** Any encoder (everything in ffmpeg -encoders). Only generic settings and AVOptions */
     data class Custom(
         val encoder: String,
         val bitrateKbps: Int? = null,
@@ -119,7 +119,7 @@ sealed interface AudioSettings {
         val options: Map<String, String> = emptyMap(),
     ) : AudioSettings
 
-    /** 任意の音声エンコーダ */
+    /** Any audio encoder */
     data class Custom(
         val encoder: String,
         val bitrateKbps: Int? = null,
@@ -129,22 +129,22 @@ sealed interface AudioSettings {
     ) : AudioSettings
 }
 
-/** 出力ファイルの情報 (保存先とファイル名に使う) */
+/** Output file info (used for the destination and file name) */
 data class OutputSpec(val ext: String, val mime: String, val muxer: String, val kind: MediaKind)
 
-/** 端末の HW エンコーダ (MediaCodecInfo と自己診断の結果) */
+/** A HW encoder on the device (from MediaCodecInfo and the self-test results) */
 data class HwEncoder(
-    /** MediaCodec の実装名 (例: c2.qti.hevc.encoder)。-codec_name に渡す */
+    /** MediaCodec implementation name (e.g. c2.qti.hevc.encoder), passed to -codec_name */
     val name: String,
     val codec: VideoCodec,
     val modes: Set<RateMode>,
     val tenBit: Boolean,
     val maxBitrateKbps: Int?,
-    /** 自己診断: null = 未実施、true = 成功 (失敗したものは find で返さない) */
+    /** Self-test: null = not tested yet, true = passed (failed ones are never returned by find) */
     val verified: Boolean?,
 )
 
-/** 条件に合う HW エンコーダを返す。無ければ null (アプリ側で MediaCodecList から実装) */
+/** Returns a matching HW encoder, or null (implemented in the app from MediaCodecList) */
 fun interface HardwareEncoders {
     fun find(codec: VideoCodec, width: Int, height: Int, fps: Double, mode: RateMode?, tenBit: Boolean): HwEncoder?
 }

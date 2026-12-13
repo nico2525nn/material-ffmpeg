@@ -32,7 +32,7 @@ fun formatBitrate(bps: Long): String = when {
 
 fun formatFps(fps: Double): String = if (fps % 1.0 == 0.0) "${fps.toLong()} fps" else String.format(Locale.ROOT, "%.3f fps", fps).trimEnd('0')
 
-/** 映像ストリームの詳細: H.264 High · 1920×1080 · 30 fps · yuv420p · 10.0 Mbps · bt709 */
+/** Video stream details: H.264 High · 1920×1080 · 30 fps · yuv420p · 10.0 Mbps · bt709 */
 fun dev.materialffmpeg.preset.VideoStream.detail(): String = listOfNotNull(
     codecName(codec) + (profile?.let { " $it" } ?: ""),
     "${displayWidth}×$displayHeight" + if (rotation != 0) " (${rotation}°)" else "",
@@ -42,7 +42,7 @@ fun dev.materialffmpeg.preset.VideoStream.detail(): String = listOfNotNull(
     listOfNotNull(colorSpace, colorTransfer).distinct().joinToString("/").ifEmpty { null },
 ).joinToString(" · ")
 
-/** 音声ストリームの詳細: AAC LC · 2ch · 48 kHz · 128 kbps · jpn */
+/** Audio stream details: AAC LC · 2ch · 48 kHz · 128 kbps · jpn */
 fun dev.materialffmpeg.preset.AudioStream.detail(): String = listOfNotNull(
     codecName(codec) + (profile?.let { " $it" } ?: ""),
     "${channels}ch",
@@ -51,7 +51,7 @@ fun dev.materialffmpeg.preset.AudioStream.detail(): String = listOfNotNull(
     language,
 ).joinToString(" · ")
 
-/** 例: 1920×1080 · H.264 · 1:00 · 80 MB */
+/** e.g. 1920×1080 · H.264 · 1:00 · 80 MB */
 fun MediaInfo.summary(sizeBytes: Long): String = buildList {
     video?.let {
         add("${it.displayWidth}×${it.displayHeight}")
@@ -61,7 +61,7 @@ fun MediaInfo.summary(sizeBytes: Long): String = buildList {
     if (sizeBytes > 0) add(formatSize(sizeBytes))
 }.joinToString(" · ")
 
-/** -ss / -to 用: 1:02:03.5 / 2:03.25 / 3.5 */
+/** For -ss / -to: 1:02:03.5 / 2:03.25 / 3.5 */
 fun formatTime(us: Long): String {
     val totalMs = us / 1000
     val h = totalMs / 3_600_000
@@ -76,7 +76,7 @@ fun formatTime(us: Long): String {
     }
 }
 
-/** ffmpeg の時間表記 ([[hh:]mm:]ss[.frac]) をマイクロ秒に。不正なら null */
+/** Parses ffmpeg time syntax ([[hh:]mm:]ss[.frac]) into microseconds; null if invalid */
 fun parseTime(text: String): Long? {
     val parts = text.trim().split(':')
     if (parts.size > 3 || parts.any { it.isEmpty() }) return null

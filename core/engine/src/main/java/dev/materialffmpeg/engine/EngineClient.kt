@@ -17,10 +17,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * UI プロセスから :engine プロセスの FFmpeg を呼ぶクライアント。
+ * Client that calls FFmpeg in the :engine process from the UI process.
  *
- * ジョブは直列に実行する。1 ジョブごとにエンジンプロセスが作り直されるので、
- * 次のジョブは前のプロセスが終了するのを待ってから開始する。
+ * Jobs run one at a time. The engine process is recreated for every job, so
+ * the next job waits for the previous process to exit.
  */
 class EngineClient private constructor(context: Context) {
 
@@ -30,12 +30,12 @@ class EngineClient private constructor(context: Context) {
     @Volatile private var current: IEngine? = null
 
     /**
-     * ツールを実行し、ログ・進捗・終了をイベントとして流す。
-     * Flow の収集をキャンセルすると、ジョブも正常終了 (SIGINT) でキャンセルされる。
+     * Runs a tool and emits log, progress and exit as events.
+     * Cancelling the collection cancels the job gracefully (SIGINT) as well.
      *
-     * @param stallTimeoutMs 進捗がこの時間進まなければ [EngineEvent.Stalled] を流す (0 = 無効)
-     * @param foreground true ならフォアグラウンドサービスとして実行する (アプリを閉じても続行)。
-     *   false はバインドしている間だけ動く (instrumentation テストなど、画面を出さない実行用)。
+     * @param stallTimeoutMs emit [EngineEvent.Stalled] when progress does not advance for this long (0 = off)
+     * @param foreground true runs as a foreground service (continues after the app is closed).
+     *   false runs only while bound (for headless runs such as instrumentation tests).
      */
     fun execute(
         tool: Tool,
@@ -116,14 +116,14 @@ class EngineClient private constructor(context: Context) {
             current = null
             mutex.unlock()
         }
-    }.buffer(Channel.UNLIMITED) // 既定の 64 件だと大量のログ (-filters 等) で trySend が取りこぼす
+    }.buffer(Channel.UNLIMITED) // With the default of 64, trySend drops lines on large logs (-filters, etc.)
 
     private var warm: ServiceConnection? = null
 
     /**
-     * エンジンのプロセスを先に起動しておく (起動と .so の読み込みに約 1 秒かかるのを隠す)。
-     * バインドしている間は、ジョブ終了でプロセスが終わっても OS がサービスを起こし直すので、常に温まった状態になる。
-     * 画面が見えている間だけ呼ぶ (onStart で prewarm、onStop で releasePrewarm)。
+     * Starts the engine process ahead of time (hides the ~1 s of process start and .so loading).
+     * While bound, the OS restarts the service after a job ends the process, so it always stays warm.
+     * Call only while the UI is visible (prewarm in onStart, releasePrewarm in onStop).
      */
     fun prewarm() {
         if (warm != null) return
@@ -139,7 +139,7 @@ class EngineClient private constructor(context: Context) {
         warm = null
     }
 
-    /** 実行中のジョブをキャンセルする。graceful = false はプロセスを即座に kill する */
+    /** Cancels the running job. graceful = false kills the process immediately */
     fun cancel(graceful: Boolean = true) {
         try { current?.cancel(graceful) } catch (_: Exception) {}
     }

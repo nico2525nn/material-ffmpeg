@@ -32,13 +32,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * コマンドモード: ffmpeg / ffprobe の引数をそのまま実行する (完全互換の入口)。
- * {in} = 選んだファイル、{out.拡張子} = 出力 (成功したらダウンロード/MaterialFFmpeg に保存)
+ * Command mode: runs ffmpeg / ffprobe arguments as they are (the fully compatible entry point).
+ * {in} = the chosen file, {out.ext} = an output (saved to Download/MaterialFFmpeg on success)
  */
 @Composable
 fun CommandScreen(
@@ -63,8 +65,8 @@ fun CommandScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る") }
-                Text("コマンド", style = MaterialTheme.typography.titleLarge)
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back)) }
+                Text(stringResource(R.string.command), style = MaterialTheme.typography.titleLarge)
             }
             OutlinedTextField(
                 value = command,
@@ -74,15 +76,15 @@ fun CommandScreen(
                 minLines = 3,
                 enabled = !running,
                 supportingText = {
-                    Text(input?.let { "{in} = ${it.file.name}" } ?: "{in} = 選んだファイル" + "、{out.拡張子} = 出力")
+                    Text(input?.let { stringResource(R.string.command_hint_input, it.file.name) } ?: stringResource(R.string.command_hint))
                 },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (running) {
-                    OutlinedButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text("キャンセル") }
+                    OutlinedButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
                 } else {
-                    Button(onClick = onRun, shapes = ButtonDefaults.shapes()) { Text("実行") }
-                    TextButton(onClick = onPick) { Text(if (input == null) "ファイルを選ぶ" else "ファイルを変える") }
+                    Button(onClick = onRun, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.run)) }
+                    TextButton(onClick = onPick) { Text(stringResource(if (input == null) R.string.choose_file else R.string.change_file)) }
                 }
             }
             when (job) {
@@ -92,8 +94,11 @@ fun CommandScreen(
                     else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
                 is JobState.Done -> Text(
-                    "完了 · ${formatDuration(job.elapsedMs * 1000)}" +
-                        if (job.outputs.isNotEmpty()) " · ${job.outputs.size} 件をダウンロードに保存" else "",
+                    listOfNotNull(
+                        stringResource(R.string.done),
+                        formatDuration(job.elapsedMs * 1000),
+                        job.outputs.size.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.saved_to_downloads, it, it) },
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 is JobState.Failed -> Text(job.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
