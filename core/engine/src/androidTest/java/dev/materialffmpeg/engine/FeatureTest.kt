@@ -92,7 +92,7 @@ class FeatureTest {
             },
         )!!
         try {
-            val w = run("ffmpeg -y -f lavfi -i testsrc2=s=640x360:r=30 -t 2 -c:v libx264 -preset ultrafast -f mp4 $uri")
+            val w = run("ffmpeg -y -f lavfi -i testsrc2=s=640x360:r=30 -t 2 -c:v libx264 -preset ultrafast -movflags +faststart -f mp4 $uri")
             assertEquals(w.log, 0, w.returnCode)
             resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
 

@@ -118,6 +118,27 @@ class EngineClient private constructor(context: Context) {
         }
     }.buffer(Channel.UNLIMITED) // 既定の 64 件だと大量のログ (-filters 等) で trySend が取りこぼす
 
+    private var warm: ServiceConnection? = null
+
+    /**
+     * エンジンのプロセスを先に起動しておく (起動と .so の読み込みに約 1 秒かかるのを隠す)。
+     * バインドしている間は、ジョブ終了でプロセスが終わっても OS がサービスを起こし直すので、常に温まった状態になる。
+     * 画面が見えている間だけ呼ぶ (onStart で prewarm、onStop で releasePrewarm)。
+     */
+    fun prewarm() {
+        if (warm != null) return
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        if (app.bindService(Intent(app, EngineService::class.java), conn, Context.BIND_AUTO_CREATE)) warm = conn
+    }
+
+    fun releasePrewarm() {
+        warm?.let { try { app.unbindService(it) } catch (_: Exception) {} }
+        warm = null
+    }
+
     /** 実行中のジョブをキャンセルする。graceful = false はプロセスを即座に kill する */
     fun cancel(graceful: Boolean = true) {
         try { current?.cancel(graceful) } catch (_: Exception) {}

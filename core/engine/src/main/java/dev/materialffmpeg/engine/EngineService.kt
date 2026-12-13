@@ -15,7 +15,6 @@ import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -142,7 +141,7 @@ class EngineService : Service() {
         safe { cb.onFinished(rc, emptyOutput) }
         releaseWakeLock()
         main.post {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             // onFinished (oneway) の配送後にプロセスを終了する。
             // バインド中のクライアントがいても待たない (クライアントはプロセスの死亡を前提にしている)。
@@ -190,12 +189,13 @@ class EngineService : Service() {
             .setOngoing(true)
             .setProgress(0, 0, true)
             .build()
-        val type = when {
-            Build.VERSION.SDK_INT >= 35 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-            Build.VERSION.SDK_INT >= 29 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            else -> 0
+        // Android 15+ は mediaProcessing、それ未満は dataSync (minSdk 29 なので型付きの API を直接使う)
+        val type = if (Build.VERSION.SDK_INT >= 35) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        startForeground(NOTIFICATION_ID, notification, type)
     }
 
     private fun acquireWakeLock() {
