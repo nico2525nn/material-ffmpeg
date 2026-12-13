@@ -17,7 +17,11 @@ zlib など Android 本体に含まれるシステムライブラリは、端末
 ■ ソースコードの入手方法
 
 このアプリの完全なソースコード (アプリ、JNI ブリッジ native/bridge、FFmpeg と外部ライブラリの
-ビルドスクリプト ffmpeg-build/ 一式) は、本アプリの配布元で APK と同じ版のものを公開している。
+ビルドスクリプト ffmpeg-build/ 一式) は、次のリポジトリで公開している。APK と同じ版のソースは、
+リリースと同じ名前のタグ (例: v0.1.0) にある。
+
+    https://github.com/nico2525nn/material-ffmpeg
+
 FFmpeg と外部ライブラリのソースは、下表の版を ffmpeg-build/versions.sh に記載した URL から取得し、
 SHA-256 で検証してから、ffmpeg-build/ のスクリプト (と patches/) のとおりにビルドしている。
 

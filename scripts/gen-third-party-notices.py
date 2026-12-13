@@ -18,6 +18,7 @@ CACHE = os.path.join(ROOT, "ffmpeg-build", ".cache")
 DEPSRC = os.path.join(CACHE, "depbuild", "arm64-v8a")
 FFSRC = [d for d in glob.glob(os.path.join(CACHE, "src", "ffmpeg-*")) if os.path.isdir(d)]
 OUT = os.path.join(ROOT, "THIRD_PARTY_NOTICES.txt")
+SOURCE_URL = "https://github.com/nico2525nn/material-ffmpeg"
 
 # 付録に 1 回だけ載せる定型のライセンス本文: 名前 -> 取り込むファイル
 STANDARD = {
@@ -180,7 +181,11 @@ def main():
     w("■ ソースコードの入手方法")
     w("")
     w("このアプリの完全なソースコード (アプリ、JNI ブリッジ native/bridge、FFmpeg と外部ライブラリの")
-    w("ビルドスクリプト ffmpeg-build/ 一式) は、本アプリの配布元で APK と同じ版のものを公開している。")
+    w("ビルドスクリプト ffmpeg-build/ 一式) は、次のリポジトリで公開している。APK と同じ版のソースは、")
+    w("リリースと同じ名前のタグ (例: v0.1.0) にある。")
+    w("")
+    w(f"    {SOURCE_URL}")
+    w("")
     w("FFmpeg と外部ライブラリのソースは、下表の版を ffmpeg-build/versions.sh に記載した URL から取得し、")
     w("SHA-256 で検証してから、ffmpeg-build/ のスクリプト (と patches/) のとおりにビルドしている。")
     w("")
