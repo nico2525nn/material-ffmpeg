@@ -30,6 +30,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 
+/** Title of jobs started from the command screen */
+const val COMMAND_JOB = "command"
+
 data class InputFile(val uri: Uri, val name: String, val size: Long)
 
 sealed interface JobState {
@@ -140,7 +143,7 @@ class JobRunner(private val context: Context) {
      * Command mode. {in} becomes the chosen file and {out.ext} a temporary file in the cache;
      * on success the outputs are copied to Downloads (Download/MaterialFFmpeg).
      */
-    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob("command") {
+    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob(COMMAND_JOB) {
         val outDir = File(context.cacheDir, "cmd").apply { deleteRecursively(); mkdirs() }
         val outputs = mutableListOf<File>()
         val expanded = Regex("""\{out\.([A-Za-z0-9]+)\}""").replace(command) { m ->
@@ -151,13 +154,13 @@ class JobRunner(private val context: Context) {
         val (program, args) = try {
             CommandLine.splitProgram(CommandLine.tokenize(expanded))
         } catch (e: CommandLine.ParseException) {
-            return@launchJob JobState.Failed("command", context.getString(R.string.unterminated_quote, e.quote.toString()))
+            return@launchJob JobState.Failed(COMMAND_JOB, context.getString(R.string.unterminated_quote, e.quote.toString()))
         }
         val tool = if (program == "ffprobe") Tool.FFPROBE else Tool.FFMPEG
         val started = SystemClock.elapsedRealtime()
-        val result = execute("command", program ?: "ffmpeg", false, tool, args, expectedUs = info?.durationUs ?: 0)
+        val result = execute(COMMAND_JOB, program ?: "ffmpeg", false, tool, args, expectedUs = info?.durationUs ?: 0)
         if (cancelRequested) return@launchJob JobState.Idle
-        if (!result.succeeded) return@launchJob JobState.Failed("command", result.message)
+        if (!result.succeeded) return@launchJob JobState.Failed(COMMAND_JOB, result.message)
 
         val saved = outputs.filter { it.exists() && it.length() > 0 }.map { f ->
             val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "application/octet-stream"
@@ -167,7 +170,7 @@ class JobRunner(private val context: Context) {
             }
         }
         val mime = outputs.firstOrNull()?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) } ?: "*/*"
-        JobState.Done("command", saved, mime, input?.size ?: 0, outputs.sumOf { it.length() },
+        JobState.Done(COMMAND_JOB, saved, mime, input?.size ?: 0, outputs.sumOf { it.length() },
             SystemClock.elapsedRealtime() - started, program ?: "ffmpeg")
     }
 

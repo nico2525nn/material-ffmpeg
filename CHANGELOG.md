@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The command screen hint now shows the `{out.ext}` placeholder even after an input is chosen
 - The notification channel name follows the current language
+- The command screen no longer shows the result of a job started from the main screen
 
 ## [0.1.0] - 2026-12-13
 

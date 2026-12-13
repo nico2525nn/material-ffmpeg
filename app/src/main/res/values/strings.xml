@@ -87,7 +87,7 @@
     <string name="problem_no_ten_bit">%1$s cannot output 10-bit on this device</string>
     <string name="problem_no_hw_encoder">No %1$s HW encoder available on this device (%2$d×%3$d, %4$s)</string>
     <string name="problem_extra_options">Extra options: %1$s</string>
-    <string name="unterminated_quote">unterminated %1$s</string>
+    <string name="unterminated_quote">Unterminated %1$s quote</string>
 
     <!-- Results -->
     <string name="done">Done</string>
