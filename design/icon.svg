@@ -1,0 +1,7 @@
+<!-- Material FFmpeg のアプリアイコン (108×108、Android アダプティブアイコンと同じ座標系)
+     「▶_」= 再生 (メディア) + ターミナルのカーソル (CLI)。安全領域は中心から半径 33 の円 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="432" viewBox="0 0 108 108">
+  <rect width="108" height="108" fill="#33438A"/>
+  <path d="M36,37 L60,53 L36,69 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M58,71 L72,71" fill="none" stroke="#B9C8FF" stroke-width="8" stroke-linecap="round"/>
+</svg>

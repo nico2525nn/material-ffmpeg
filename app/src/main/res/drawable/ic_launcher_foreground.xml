@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- design/icon.svg の前景 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M36,37 L60,53 L36,69 Z"
+        android:fillColor="#FFFFFF" android:strokeColor="#FFFFFF"
+        android:strokeWidth="8" android:strokeLineJoin="round" />
+    <path android:pathData="M58,71 L72,71"
+        android:strokeColor="#B9C8FF" android:strokeWidth="8" android:strokeLineCap="round" />
+</vector>
