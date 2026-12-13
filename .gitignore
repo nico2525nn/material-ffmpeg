@@ -9,3 +9,7 @@ captures/
 # FFmpeg ビルドのキャッシュと成果物 (build.sh で再生成できる)
 ffmpeg-build/.cache/
 native/prebuilt/
+# リリース署名の設定と鍵 (絶対にコミットしない)
+keystore.properties
+*.jks
+*.keystore
