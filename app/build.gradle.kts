@@ -84,6 +84,14 @@ android {
 
     buildFeatures { compose = true }
 
+    // The UI is translated into English (default) and Japanese only. Dropping the other languages of the
+    // libraries keeps system-provided strings consistent, and the generated locale config enables the
+    // per-app language setting on Android 13+ (the default locale is in res/resources.properties)
+    androidResources {
+        localeFilters += listOf("en", "ja")
+        generateLocaleConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

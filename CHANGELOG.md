@@ -7,8 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - **The app UI is now in English by default.** Japanese is still available and is used when the device (or the app's language setting) is Japanese
+- The language can be chosen per app on Android 13+ (Settings → Apps → Material FFmpeg → Language)
 - Every user-visible string moved to string resources, including dialogs, the run bar, results, error messages and the progress notification
-- Reasons a command cannot run (for example "HEVC cannot be copied into WebM") are produced as typed problems by the command builder and shown in the current language
+- Reasons a command cannot run (for example, a codec that cannot be copied into the chosen container) are produced as typed problems by the command builder and shown in the current language
 - Everything published is now in English: README, changelog, architecture notes, build docs, code comments and `THIRD_PARTY_NOTICES.txt`
 
 ### Fixed
