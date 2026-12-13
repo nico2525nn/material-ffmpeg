@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -83,7 +84,9 @@ import kotlinx.coroutines.launch
 
 /** メイン画面: 入力の詳細 → 出力の設定 → 生成されたコマンド → 実行 */
 @Composable
-fun HomeScreen(vm: MainViewModel, input: MainViewModel.Input?, job: JobState, onPick: () -> Unit, onCommand: () -> Unit) {
+fun HomeScreen(
+    vm: MainViewModel, input: MainViewModel.Input?, job: JobState, onPick: () -> Unit, onCommand: () -> Unit, onLicense: () -> Unit,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val preview by vm.preview.collectAsStateWithLifecycle()
 
@@ -101,6 +104,13 @@ fun HomeScreen(vm: MainViewModel, input: MainViewModel.Input?, job: JobState, on
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("FFmpeg", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 IconButton(onClick = onCommand) { Icon(TerminalIcon, contentDescription = "コマンド") }
+                Box {
+                    var menu by remember { mutableStateOf(false) }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "その他") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("ライセンス") }, onClick = { menu = false; onLicense() })
+                    }
+                }
             }
 
             if (input == null) {

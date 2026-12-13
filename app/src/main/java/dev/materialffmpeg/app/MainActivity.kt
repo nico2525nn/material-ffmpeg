@@ -69,7 +69,7 @@ private fun App(vm: MainViewModel) {
     val job by vm.job.collectAsStateWithLifecycle()
     val log by vm.log.collectAsStateWithLifecycle()
     val command by vm.command.collectAsStateWithLifecycle()
-    var commandMode by rememberSaveable { mutableStateOf(false) }
+    var screen by rememberSaveable { mutableStateOf(Screen.Home) }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::open) }
     val pickMedia = { pick.launch(arrayOf("video/*", "audio/*", "image/*", "application/octet-stream")) }
@@ -83,9 +83,9 @@ private fun App(vm: MainViewModel) {
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    AnimatedContent(targetState = commandMode, label = "screen") { command_ ->
-        if (command_) {
-            CommandScreen(
+    AnimatedContent(targetState = screen, label = "screen") { target ->
+        when (target) {
+            Screen.Command -> CommandScreen(
                 command = command,
                 onCommandChange = { vm.command.value = it },
                 input = input,
@@ -94,16 +94,19 @@ private fun App(vm: MainViewModel) {
                 onPick = pickMedia,
                 onRun = { askNotifications(); vm.runCommand() },
                 onCancel = vm::cancel,
-                onBack = { commandMode = false },
+                onBack = { screen = Screen.Home },
             )
-        } else {
-            HomeScreen(
+            Screen.License -> LicenseScreen(onBack = { screen = Screen.Home })
+            Screen.Home -> HomeScreen(
                 vm = vm,
                 input = input,
                 job = job,
                 onPick = pickMedia,
-                onCommand = { askNotifications(); commandMode = true },
+                onCommand = { askNotifications(); screen = Screen.Command },
+                onLicense = { screen = Screen.License },
             )
         }
     }
 }
+
+private enum class Screen { Home, Command, License }

@@ -90,6 +90,25 @@ android {
     }
 }
 
+// リポジトリ直下の THIRD_PARTY_NOTICES.txt をアプリの assets に入れる (ライセンス画面で表示する)
+abstract class CopyNotices : DefaultTask() {
+    @get:InputFile abstract val notices: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun copy() {
+        val dir = output.get().asFile
+        dir.deleteRecursively()
+        dir.mkdirs()
+        notices.get().asFile.copyTo(dir.resolve(notices.get().asFile.name))
+    }
+}
+val copyNotices = tasks.register<CopyNotices>("copyNotices") {
+    notices = rootProject.layout.projectDirectory.file("THIRD_PARTY_NOTICES.txt")
+}
+androidComponents {
+    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(copyNotices, CopyNotices::output) }
+}
+
 dependencies {
     implementation(project(":core:engine"))
     implementation(project(":core:command"))
