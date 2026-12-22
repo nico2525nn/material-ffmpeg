@@ -12,9 +12,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -49,19 +53,43 @@ class HwDiagnosticsTest {
         assertTrue(catalog.pendingTests().isEmpty())
     }
 
-    /** A query issued while the self-test runs must not wait for all of it (the test in flight is cancelled) */
+    /**
+     * Foreground work interrupts the HW test in flight, which is then neither recorded nor lost: it runs again
+     * afterwards and ends with the same results as an uninterrupted run. Needs a device with a HW encoder.
+     */
     @Test
-    fun queryPausesSelfTest() = runBlocking {
+    fun foregroundWorkPausesSelfTest() = runBlocking {
         app.getSharedPreferences("hw_selftest", 0).edit().clear().commit()
         val engine = EngineClient.get(app)
         val catalog = HwEncoderCatalog(app)
+        assumeTrue("no HW encoder on this device", catalog.allTests().isNotEmpty())
         val selfTest = HwSelfTest(app, engine, catalog, CoroutineScope(SupervisorJob() + Dispatchers.Default))
-        val queries = EngineQueries(app, engine, selfTest)
+
         selfTest.start()
-        val list = queries.encoders()
-        assertTrue(list.isNotEmpty())
-        withTimeout(180_000) { while (catalog.pendingTests().isNotEmpty() || selfTest.running.value) delay(200) }
-        assertTrue("self-test resumed and finished after the query", catalog.pendingTests().isEmpty())
+        withTimeout(30_000) { selfTest.running.first { it } }
+        delay(300) // into the first encode
+        val before = catalog.pendingTests().size
+        val asked = System.nanoTime()
+        selfTest.pausedWhile {
+            val waitedMs = (System.nanoTime() - asked) / 1_000_000
+            Log.i(TAG, "paused after $waitedMs ms, pending=$before of ${catalog.allTests().size}")
+            assertFalse("self-test still running inside pausedWhile", selfTest.running.value)
+            // The engine is really free: a run of our own completes while paused (not cached, unlike the queries)
+            var rc: Int? = null
+            engine.execute(Tool.FFMPEG, listOf("-f", "lavfi", "-i", "testsrc2=d=0.1", "-f", "null", "-"))
+                .collect { if (it is EngineEvent.Finished) rc = it.returnCode }
+            assertEquals(0, rc)
+            assertEquals("nothing is recorded while paused", before, catalog.pendingTests().size)
+        }
+        withTimeout(120_000) { while (catalog.pendingTests().isNotEmpty() || selfTest.running.value) delay(100) }
+        val interrupted = catalog.results.value
+
+        app.getSharedPreferences("hw_selftest", 0).edit().clear().commit()
+        val fresh = HwEncoderCatalog(app)
+        val again = HwSelfTest(app, engine, fresh, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        again.start()
+        withTimeout(120_000) { while (fresh.pendingTests().isNotEmpty() || again.running.value) delay(100) }
+        assertEquals("an interrupted test must not be recorded as a failure", fresh.results.value, interrupted)
     }
 
     @Test

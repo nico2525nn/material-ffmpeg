@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Loading the encoder list or an encoder's options shows the error and can be retried, instead of a spinner that never stops (also fixed: the spinner shown once every option had been added)
 - Invalid extra options can no longer be dropped silently when running
 - The CA bundle for HTTPS is built by parsing each system certificate as X.509; unreadable files are logged by name, an empty bundle is reported, and the bundle is replaced atomically
+- **HW encodes no longer fail at random with "Invalid argument"** (rare; seen with H.264 CBR on a Snapdragon 888). FFmpeg dropped the data of a MediaCodec buffer that also carried the end-of-stream flag; the same bug could lose the last frame of an encode. Fixed with a patch to `mediacodecenc.c`
+- One failed attempt no longer hides a HW encoder mode until the next update: the self-test records a failure only when it happens twice in a row
 - `-Pmff.abis=<abi>` builds work again for the app (ABI splits and `ndk.abiFilters` conflicted)
 
 ### Changed

@@ -70,7 +70,14 @@ class HwSelfTest(
         _running.value = true
         val dir = File(context.cacheDir, "hwtest").apply { mkdirs() }
         try {
-            for (t in tests) runOne(t, File(dir, "t.mp4"))?.let { catalog.record(t, it) }
+            for (t in tests) {
+                val out = File(dir, "t.mp4")
+                // A failure hides the combination until the next update, so one hiccup of the codec is not enough:
+                // it has to fail twice in a row
+                var ok = runOne(t, out)
+                if (ok == false) ok = runOne(t, out)
+                ok?.let { catalog.record(t, it) }
+            }
             synchronized(lock) { wanted = false }
         } catch (e: CancellationException) {
             throw e // paused: the remaining tests run on resume
