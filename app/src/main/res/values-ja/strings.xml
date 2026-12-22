@@ -107,4 +107,8 @@
     <plurals name="saved_to_downloads">
         <item quantity="other">%1$d 件をダウンロードに保存</item>
     </plurals>
+    <string name="error_partial_left">途中までの出力を削除できませんでした: %1$s</string>
+    <string name="no_app_to_open">%1$s を開けるアプリがありません</string>
+    <string name="load_failed">読み込めませんでした: %1$s</string>
+    <string name="load_failed_retry">失敗 · タップで再試行</string>
 </resources>

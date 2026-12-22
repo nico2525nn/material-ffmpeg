@@ -111,4 +111,8 @@
         <item quantity="one">%1$d file saved to Downloads</item>
         <item quantity="other">%1$d files saved to Downloads</item>
     </plurals>
+    <string name="error_partial_left">The incomplete output could not be deleted: %1$s</string>
+    <string name="no_app_to_open">No app can open %1$s files</string>
+    <string name="load_failed">Could not load: %1$s</string>
+    <string name="load_failed_retry">Failed · tap to retry</string>
 </resources>

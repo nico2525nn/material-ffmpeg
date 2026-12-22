@@ -43,7 +43,8 @@ android {
         versionCode = 2
         versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += abis }
+        // No ndk.abiFilters here: AGP rejects them together with ABI splits, and the splits below already
+        // limit the packaged ABIs (the engine module builds only mff.abis itself)
     }
 
     // Per-ABI APKs (app-<abi>-release.apk) plus a universal APK with every ABI

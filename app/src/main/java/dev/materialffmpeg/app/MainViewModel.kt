@@ -2,6 +2,7 @@ package dev.materialffmpeg.app
 
 import android.app.Application
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.materialffmpeg.command.CommandLine
@@ -16,6 +17,7 @@ import dev.materialffmpeg.preset.Problem
 import dev.materialffmpeg.preset.VideoCodec
 import dev.materialffmpeg.preset.VideoEncoder
 import dev.materialffmpeg.preset.VideoSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,7 +39,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val runnable get() = problems.isEmpty() && extraOptionsError == null
     }
 
-    private val jobs = (app as MaterialFfmpegApp).jobs
+    private val mff = app as MaterialFfmpegApp
+    private val jobs = mff.jobs
+    private val queries = mff.queries
+    private val hwEncoders = mff.hwEncoders
     val job = jobs.state
     val log = jobs.log
 
@@ -50,15 +55,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val command = MutableStateFlow("ffmpeg -i {in} -c:v libx264 -preset veryfast -crf 23 -c:a aac {out.mp4}")
 
     /** Rebuild the command when the HW self-test results change */
-    val hwTesting = jobs.hwTesting
-    val hwResults = jobs.hwEncoders.results
+    val hwTesting = mff.selfTest.running
+    val hwResults = hwEncoders.results
 
-    val preview: StateFlow<Preview?> = combine(_input, _settings, jobs.hwEncoders.results) { input, settings, _ ->
+    val preview: StateFlow<Preview?> = combine(_input, _settings, hwEncoders.results) { input, settings, _ ->
         val info = input?.info ?: return@combine null
         settings ?: return@combine null
-        val extra = runCatching { CommandLine.tokenize(settings.extraArgs) }
-        val r = jobs.builder.build(settings, info, "{in}", "{out.${settings.container.ext}}", extra.getOrDefault(emptyList()))
-        Preview("ffmpeg " + CommandLine.join(r.args), r.problems, extra.exceptionOrNull() as? CommandLine.ParseException)
+        val (extra, extraError) = tokenizeExtra(settings.extraArgs)
+        val r = jobs.builder.build(settings, info, "{in}", "{out.${settings.container.ext}}", extra)
+        Preview("ffmpeg " + CommandLine.join(r.args), r.problems, extraError)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Whether this device has a usable HW encoder (judged at the input resolution) */
@@ -70,7 +75,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** HW encoder usable at the input resolution (rate controls / 10-bit that failed the self-test are excluded) */
     fun hwFor(codec: VideoCodec): HwEncoder? {
         val v = _input.value?.info?.video ?: return null
-        return jobs.hwEncoders.find(codec, v.displayWidth, v.displayHeight, v.fps, null, false)
+        return hwEncoders.find(codec, v.displayWidth, v.displayHeight, v.fps, null, false)
     }
 
     // --- All encoders (ffmpeg -encoders) and the AVOptions of each ----------------------
@@ -82,19 +87,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val helps: StateFlow<Map<String, EncoderHelp>> = _helps.asStateFlow()
     private val requested = mutableSetOf<String>()
 
-    fun loadEncoders() {
-        if (_encoders.value.isNotEmpty() || !requested.add("-encoders")) return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { jobs.encoders() }.onSuccess { _encoders.value = it }.onFailure { requested.remove("-encoders") }
-        }
-    }
+    /** Why loading `-encoders` (key ENCODERS_KEY) or `-h encoder=X` (key X) failed; shown instead of a spinner */
+    private val _loadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val loadErrors: StateFlow<Map<String, String>> = _loadErrors.asStateFlow()
 
-    fun loadHelp(encoder: String) {
-        if (!requested.add(encoder)) return
+    fun loadEncoders() = load(ENCODERS_KEY) { _encoders.value = queries.encoders() }
+
+    fun loadHelp(encoder: String) = load(encoder) { queries.encoderHelp(encoder).let { h -> _helps.update { it + (encoder to h) } } }
+
+    /** Runs [block] once per key. A failure is logged and published in [loadErrors]; asking again retries */
+    private fun load(key: String, block: suspend () -> Unit) {
+        if (!requested.add(key)) return
+        _loadErrors.update { it - key }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { jobs.encoderHelp(encoder) }
-                .onSuccess { h -> _helps.update { it + (encoder to h) } }
-                .onFailure { requested.remove(encoder) }
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "loading $key failed", e)
+                requested.remove(key)
+                _loadErrors.update { it + (key to (e.message ?: e.toString())) }
+            }
         }
     }
 
@@ -132,15 +146,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (jobs.busy) return
         jobs.dismiss()
         viewModelScope.launch(Dispatchers.IO) {
-            val file = runCatching { jobs.describe(uri) }.getOrElse { InputFile(uri, uri.lastPathSegment ?: "input", 0) }
+            val file = try {
+                jobs.describe(uri)
+            } catch (e: Exception) {
+                // Name and size are cosmetic (some providers refuse the query); probing below decides if it is usable
+                Log.w(TAG, "describe $uri failed", e)
+                InputFile(uri, uri.lastPathSegment ?: "input", 0)
+            }
             _input.value = Input(file)
             _settings.value = null
-            runCatching { jobs.probe(uri) }
-                .onSuccess { info ->
-                    _input.value = Input(file, info = info)
-                    _settings.value = CommandBuilder.defaults(info)
-                }
-                .onFailure { _input.value = Input(file, error = it.message.orEmpty()) } // blank = generic message in the UI
+            try {
+                val info = queries.probe(uri)
+                _input.value = Input(file, info = info)
+                _settings.value = CommandBuilder.defaults(info)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "probe $uri failed", e)
+                _input.value = Input(file, error = e.message.orEmpty()) // blank = generic message in the UI
+            }
         }
     }
 
@@ -185,7 +209,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val input = _input.value ?: return
         val info = input.info ?: return
         val s = _settings.value ?: return
-        jobs.runSettings(input.file, info, s, runCatching { CommandLine.tokenize(s.extraArgs) }.getOrDefault(emptyList()))
+        // Never run with the extra options silently dropped; the preview shows the parse error and disables Run
+        val (extra, error) = tokenizeExtra(s.extraArgs)
+        if (error != null) return
+        jobs.runSettings(input.file, info, s, extra)
     }
 
     /** After a HW encoder failure: switch to the SW encoder of the same codec and run again */
@@ -208,4 +235,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancel() = jobs.cancel()
     fun dismiss() = jobs.dismiss()
+
+    private fun tokenizeExtra(text: String): Pair<List<String>, CommandLine.ParseException?> = try {
+        CommandLine.tokenize(text) to null
+    } catch (e: CommandLine.ParseException) {
+        emptyList<String>() to e
+    }
+
+    companion object {
+        private const val TAG = "MffMain"
+        const val ENCODERS_KEY = "-encoders"
+    }
 }

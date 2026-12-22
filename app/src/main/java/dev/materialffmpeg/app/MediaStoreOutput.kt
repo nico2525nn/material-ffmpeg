@@ -3,10 +3,12 @@ package dev.materialffmpeg.app
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import dev.materialffmpeg.preset.MediaKind
 import java.io.File
+import java.io.IOException
 
 /**
  * Output destination (MediaStore). Entries are created with IS_PENDING=1, hidden from other apps,
@@ -33,12 +35,20 @@ class MediaStoreOutput(private val context: Context) {
         resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     }
 
-    fun delete(uri: Uri) {
-        runCatching { resolver.delete(uri, null, null) }
+    /**
+     * Deletes an unfinished output. Returns false (and logs why) if it could not be removed, so the caller can
+     * tell the user that a partial file was left behind. Unexpected exceptions propagate.
+     */
+    fun delete(uri: Uri): Boolean = try {
+        (resolver.delete(uri, null, null) > 0).also { if (!it) Log.w(TAG, "delete $uri: no row removed") }
+    } catch (e: SecurityException) {
+        Log.w(TAG, "delete $uri failed", e)
+        false
     }
 
     fun copyFrom(file: File, uri: Uri) {
-        resolver.openOutputStream(uri, "wt")!!.use { out -> file.inputStream().use { it.copyTo(out, 1 shl 20) } }
+        val out = resolver.openOutputStream(uri, "wt") ?: throw IOException("cannot open $uri for writing")
+        out.use { file.inputStream().use { input -> input.copyTo(it, 1 shl 20) } }
     }
 
     /** Display name and size (for both SAF and MediaStore URIs) */
@@ -65,5 +75,6 @@ class MediaStoreOutput(private val context: Context) {
 
     private companion object {
         const val FOLDER = "MaterialFFmpeg"
+        private const val TAG = "MffStore"
     }
 }

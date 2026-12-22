@@ -24,25 +24,28 @@
 
 ```
 ┌──────────────────────────── :app process (UI) ─────────────────────────────┐
-│ Compose + MaterialExpressiveTheme                                          │
-│  Home / Presets / Command Editor / Jobs / Media Info / Settings            │
-│        │ ViewModel (StateFlow)                                             │
-│  ┌─────▼──────────┐   ┌──────────────┐   ┌───────────────┐                 │
-│  │ PresetEngine   │──▶│ JobRepository│──▶│ Room / DataStore│               │
-│  │ (pure Kotlin,  │   └──────┬───────┘   └───────────────┘                 │
-│  │  builds argv)  │          │ AIDL (Binder)                               │
-└──┴────────────────┴──────────┼─────────────────────────────────────────────┘
-                               │  + ParcelFileDescriptor (progress pipe)
-┌──────────────────────────────▼── :engine process (android:process) ────────┐
-│ EngineService  (FGS type=mediaProcessing, PARTIAL_WAKE_LOCK)               │
-│   ├ JobRunner: one job per process / cancel / onTimeout                    │
-│   └ JNI bridge (libmffbridge.so)                                           │
+│ Compose + MaterialExpressiveTheme: builder / command / licenses screens    │
+│        │ MainViewModel (StateFlow)                                         │
+│  ┌─────▼───────────────────────────────────────────────────────────────┐   │
+│  │ MaterialFfmpegApp (composition root, outlives Activity recreation)  │   │
+│  │  ├ JobRunner      user jobs, one at a time; MediaStore output       │   │
+│  │  ├ EngineQueries  ffprobe, -encoders, -h encoder= (UI waits on them)│   │
+│  │  ├ HwSelfTest     background HW checks; pauses for the two above    │   │
+│  │  └ HwEncoderCatalog  MediaCodec claims + self-test results          │   │
+│  │ core/preset: CommandBuilder (settings → argv), FfmpegHelp, MediaInfo│   │
+│  └──────────────────────────┬──────────────────────────────────────────┘   │
+│                    EngineClient (one tool at a time)                       │
+└─────────────────────────────┼──────────────────────────────────────────────┘
+                              │ AIDL (Binder) + pipes (stdout / stderr / -progress)
+┌─────────────────────────────▼─── :engine process (android:process) ────────┐
+│ EngineService  (FGS mediaProcessing / dataSync, PARTIAL_WAKE_LOCK)         │
+│   one job per process, then the process exits (fftools keeps global state)│
+│   └ JNI bridge (libmffengine.so)                                          │
 │        ├ JNI_OnLoad: av_jni_set_java_vm + av_jni_set_android_app_ctx      │
-│        ├ ffmpeg_main(argc, argv)  ← fftools/ffmpeg as a function          │
-│        ├ ffprobe_main(argc, argv) ← media info with -of json              │
-│        └ av_log callback → ring buffer → Binder callback                  │
-│   libavcodec / libavformat / libavfilter / ... (FFmpeg 9.1, shared libs)   │
-│   + x264, x265, SVT-AV1, dav1d, libvpx, opus, lame, libass ...             │
+│        ├ ffmpeg_main / ffprobe_main  ← fftools as functions               │
+│        ├ stdout / stderr → pipes → log lines                              │
+│        └ av_log callback → error-level lines → onFinished(errors)         │
+│   FFmpeg 9.1 + 44 external libraries, all static in libmffengine.so       │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -135,7 +138,7 @@ Rather than a beginner-style "just pick a task" UI, this is **a command builder 
 
 - `MaterialExpressiveTheme` + dynamic color (Android 12+) + `MotionScheme.expressive()`
 - Outputs go to MediaStore (`Movies/MaterialFFmpeg`, `Music/MaterialFFmpeg`), created with `IS_PENDING=1`, published on success and deleted on failure or cancel
-- Jobs are run one at a time by the `JobRunner` held by the `Application`, so they survive screen recreation. While the UI is visible, the engine process is started ahead of time (`EngineClient.prewarm`, hides the ~1 s startup)
+- Jobs are run one at a time by the `JobRunner` held by the `Application`, so they survive screen recreation. `EngineQueries` (ffprobe and the encoder help) and `HwSelfTest` share the same `EngineClient`; anything the user waits for pauses the self-test. While the UI is visible, the engine process is started ahead of time (`EngineClient.prewarm`, hides the ~1 s startup)
 - minSdk is 29 (Android 10), so MediaStore `RELATIVE_PATH` and `MediaCodecInfo.isHardwareAccelerated` can be relied on
 - **Languages**: every user-visible string is a string resource. English is the default (`values/strings.xml`) and Japanese is in `values-ja`; the engine's notification has its own resources in `core/engine`. Pure Kotlin modules do not return UI text: `CommandBuilder` reports problems as a typed `Problem`, and `CommandLine.ParseException` carries the unterminated quote, so the app formats them in the current language
 
@@ -152,8 +155,8 @@ GUI choices are not hard-coded; **they come from asking the ffmpeg in the build*
 What MediaCodec HW encoders claim and what actually works differ from device to device, so **both the claims and measurements** are used (`HwEncoderCatalog` in `app`).
 
 1. **Capability catalog**: from `MediaCodecList`, collect the H.264 / HEVC / AV1 / VP9 encoders implemented in hardware (`isHardwareAccelerated` and `!isSoftwareOnly`, excluding aliases and `c2.android.*` / `OMX.google.*`), and read their rate controls (VBR / CBR / CQ), HEVC Main10, supported sizes and maximum bitrate. Software implementations give empty output or hang from FFmpeg, so they are excluded up front
-2. **Self-test**: when the app comes to the foreground, each untested combination (implementation × rate control, plus 10-bit for HEVC) is checked by actually encoding one second of 720p `testsrc2` (`-codec_name` pins the implementation; 10 s without a response counts as a failure). While testing, the video section shows "Testing HW encoders…"
-3. Results are saved in `SharedPreferences` and discarded when `Build.FINGERPRINT` changes (an OS update can change drivers), then tested again
+2. **Self-test** (`HwSelfTest`): when the app comes to the foreground, each untested combination (implementation × rate control, plus 10-bit for HEVC) is checked by actually encoding one second of 720p `testsrc2` (`-codec_name` pins the implementation; 10 s without a response counts as a failure). While testing, the video section shows "Testing HW encoders…". It never makes the user wait: probing a file, loading encoder help or starting a job cancels the test in flight (not recorded) and the remaining tests resume afterwards. The reason for each failure is written to logcat (`MffHwTest`)
+3. Results are saved in `SharedPreferences` and discarded when `Build.FINGERPRINT` (drivers) or the app install (the bundled FFmpeg and its MediaCodec wrapper) changes, then tested again
 4. The UI offers only combinations that **work at the input resolution and have not failed the self-test**. Example: HEVC on the Xperia 5 III claims CQ but fails from FFmpeg, so CQ disappears from the rate control choices. Before testing, claims alone are used, and tested combinations are preferred
 5. If a HW encoder still fails or hangs at run time (no progress for 15 s), the job is stopped and "Retry with SW encoder" is offered (no automatic switch, so the user always knows what ran)
 
@@ -163,7 +166,7 @@ The instrumentation test `HwDiagnosticsTest` (headless) checks the self-test and
 
 ```
 material-ffmpeg/
-├─ app/                    # Compose UI, MainViewModel, JobRunner, HwEncoderCatalog, MediaStore output
+├─ app/                    # Compose UI, MainViewModel, JobRunner, EngineQueries, HwSelfTest, HwEncoderCatalog, MediaStore output
 ├─ core/
 │  ├─ preset/              # Output settings → argv (CommandBuilder), ffprobe JSON, parsing -encoders / -h (pure Kotlin, JVM tests)
 │  ├─ command/             # Command string tokenizer and its inverse (pure Kotlin, JVM tests)
@@ -184,17 +187,22 @@ material-ffmpeg/
 ## 6. Engine details
 
 ```kotlin
-// AIDL (initial sketch; see core/engine/src/main/aidl for the real one)
+// AIDL (core/engine/src/main/aidl)
 interface IEngine {
-    void start(in JobSpec spec, IJobCallback cb);   // spec = argv + URIs with granted permissions
-    void cancel(boolean graceful);                  // graceful: clean exit like SIGINT → kill after a while
+    void execute(int tool, in String[] args, boolean withProgress, long stallTimeoutMs, IJobCallback cb);
+    void cancel(boolean graceful);                  // graceful: SIGINT, then kill after 5 s
+    String ffmpegVersion();
 }
-interface IJobCallback {
-    void onProgress(in Progress p);                 // out_time_us, speed, fps, size
-    void onLog(int level, String line);             // thinned out and capped
-    void onFinished(int returnCode);
+oneway interface IJobCallback {
+    void onLog(int stream, String line);            // stdout / stderr, line by line
+    void onProgress(long frame, double fps, long outTimeUs, long totalSize, double speed, boolean end);
+    void onStalled(long idleMs);                    // no progress for stallTimeoutMs
+    void onFinished(int returnCode, boolean emptyOutput, String errors);
 }
 ```
+
+- **Why a run failed** comes from FFmpeg's log levels, not from guessing at text: the bridge installs an `av_log` callback that keeps the last 8 lines at `AV_LOG_ERROR` or worse (whatever `-loglevel` says) and returns them in `onFinished(errors)`, together with failures of the engine itself (stdio redirection, an exception from the JNI call, a pipe read error). Engine failures use the exit code `ENGINE_FAILURE`, which ffmpeg never returns
+- **Cancel before start**: a cancel that arrives while a job still waits for the previous process or the bind is kept, and the tool is not started (`EngineEvent.CancelledBeforeStart`)
 
 - **URI permissions**: URI permissions obtained in the UI process can be used in the `:engine` process of the same app through `grantUriPermission`. Same UID, so generally no problem.
 - **Cancel**: (1) set fftools' `received_sigterm` from JNI so the output is finalized properly (no broken files) → (2) `Process.killProcess` if it has not finished within 5 s.

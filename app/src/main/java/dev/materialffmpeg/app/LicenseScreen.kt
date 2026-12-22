@@ -35,7 +35,8 @@ import kotlinx.coroutines.withContext
 fun LicenseScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
-    val version = remember(context) { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
+    // Our own package always exists, so there is nothing to recover from here
+    val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
     val lines by produceState(emptyList<String>()) {
         value = withContext(Dispatchers.IO) {
             context.assets.open(NOTICES).bufferedReader().use { it.readLines() }

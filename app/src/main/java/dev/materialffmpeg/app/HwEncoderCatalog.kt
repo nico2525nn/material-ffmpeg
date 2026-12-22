@@ -50,14 +50,21 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         }.filter { it.video != null && it.modes.isNotEmpty() }
     }
 
-    /** Self-test results. Discarded when the OS is updated (drivers may change) */
+    /**
+     * Results are valid for one OS build (drivers) and one install of the app (the bundled FFmpeg and its
+     * MediaCodec wrapper). Either changing means the combinations are tested again.
+     */
+    private val identity = Build.FINGERPRINT + "|" +
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+
+    /** Self-test results, kept for one [identity] */
     private val prefs = context.getSharedPreferences("hw_selftest", Context.MODE_PRIVATE)
     private val _results = MutableStateFlow(load())
     val results: StateFlow<Map<String, Boolean>> = _results.asStateFlow()
 
     private fun load(): Map<String, Boolean> {
-        if (prefs.getString(FINGERPRINT, null) != Build.FINGERPRINT) {
-            prefs.edit().clear().putString(FINGERPRINT, Build.FINGERPRINT).apply()
+        if (prefs.getString(FINGERPRINT, null) != identity) {
+            prefs.edit().clear().putString(FINGERPRINT, identity).apply()
             return emptyMap()
         }
         return prefs.all.filterKeys { it != FINGERPRINT }.mapValues { it.value == true }
@@ -84,24 +91,36 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
     override fun find(codec: VideoCodec, width: Int, height: Int, fps: Double, mode: RateMode?, tenBit: Boolean): HwEncoder? {
         val results = _results.value
         return entries.asSequence()
-            .filter { it.codec == codec }
-            .filter { it.video!!.isSizeSupported(width, height) || it.video.isSizeSupported(height, width) }
-            .filter { mode == null || mode in it.modes }
-            .filter { !tenBit || it.tenBit }
-            .map { e ->
-                val verified = when {
-                    mode == null -> e.modes.mapNotNull { results[Test(e.info.name, codec, it, false).key] }.let { r -> if (r.isEmpty()) null else r.any { it } }
-                    else -> results[Test(e.info.name, codec, mode, false).key].let { m ->
-                        if (tenBit) results[Test(e.info.name, codec, RateMode.VBR, true).key]?.let { it && m != false } ?: m else m
-                    }
-                }
-                HwEncoder(e.info.name, codec, e.modes.filterTo(mutableSetOf()) { m -> results[Test(e.info.name, codec, m, false).key] != false },
-                    e.tenBit && results[Test(e.info.name, codec, RateMode.VBR, true).key] != false, e.maxKbps, verified)
-            }
-            .filter { it.verified != false }
-            .sortedByDescending { it.verified == true }
+            .filter { it.codec == codec && it.supportsSize(width, height) }
+            .mapNotNull { e -> e.evaluate(results, mode, tenBit) }
+            .sortedByDescending { it.verified == true } // a tested implementation beats an untested one
             .firstOrNull()
     }
+
+    /**
+     * What this implementation offers once the self-test results are applied, or null if it cannot serve the
+     * request. A combination counts as usable until the self-test says otherwise (not tested yet = usable).
+     */
+    private fun Entry.evaluate(results: Map<String, Boolean>, mode: RateMode?, tenBit: Boolean): HwEncoder? {
+        fun result(m: RateMode, tenBitTest: Boolean): Boolean? = results[Test(info.name, codec, m, tenBitTest).key]
+
+        val usableModes = modes.filterTo(mutableSetOf()) { result(it, false) != false }
+        val usableTenBit = this.tenBit && result(RateMode.VBR, true) != false
+        if (usableModes.isEmpty()) return null
+        if (mode != null && mode !in usableModes) return null
+        if (tenBit && !usableTenBit) return null
+
+        // Verified = every part of the request passed the self-test; null = some part is not tested yet
+        val checks = buildList {
+            add(if (mode != null) result(mode, false) else usableModes.map { result(it, false) }.let { if (true in it) true else null })
+            if (tenBit) add(result(RateMode.VBR, true))
+        }
+        val verified = if (null in checks) null else true
+        return HwEncoder(info.name, codec, usableModes, usableTenBit, maxKbps, verified)
+    }
+
+    private fun Entry.supportsSize(width: Int, height: Int) =
+        video!!.isSizeSupported(width, height) || video.isSizeSupported(height, width)
 
     private companion object {
         const val FINGERPRINT = "_fingerprint"

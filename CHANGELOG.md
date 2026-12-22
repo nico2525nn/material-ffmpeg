@@ -2,6 +2,27 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Failures are no longer swallowed.** A read error on the log pipes was treated as end of file, a failed stdout/stderr redirection was ignored (the tool then ran with no log at all), and an exception from the native call only reached logcat. All of them now reach the app with their cause
+- **Why a run failed is taken from FFmpeg's log levels** (lines at error level or worse, captured by an `av_log` callback) instead of searching the log for words like "Error"
+- **A cancel pressed while a job is still preparing is no longer lost.** It used to be ignored until the encode had run to the end
+- The incomplete output of a failed or cancelled job is reported when it cannot be deleted, instead of being left behind silently
+- "Open" says when no app can open the output instead of doing nothing
+- Loading the encoder list or an encoder's options shows the error and can be retried, instead of a spinner that never stops (also fixed: the spinner shown once every option had been added)
+- Invalid extra options can no longer be dropped silently when running
+- The CA bundle for HTTPS is built by parsing each system certificate as X.509; unreadable files are logged by name, an empty bundle is reported, and the bundle is replaced atomically
+- `-Pmff.abis=<abi>` builds work again for the app (ABI splits and `ndk.abiFilters` conflicted)
+
+### Changed
+
+- The HW self-test never makes the user wait: probing a file, loading encoder help or starting a job pauses it, and it resumes afterwards. Interrupted checks are not recorded as failures, and each failure's reason is logged
+- HW self-test results are also discarded when the app (and with it the bundled FFmpeg) is updated, not only after an OS update
+- FFmpeg and all external libraries are built for API 29, matching the app's minSdk
+- `JobRunner` was split: `EngineQueries` (ffprobe and encoder help) and `HwSelfTest` are separate, and `MaterialFfmpegApp` wires them together
+
 ## [0.2.0] - 2026-12-13
 
 ### Changed

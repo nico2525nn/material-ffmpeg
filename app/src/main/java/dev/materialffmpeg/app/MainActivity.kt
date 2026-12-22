@@ -26,7 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
-    private val jobs get() = (application as MaterialFfmpegApp).jobs
+    private val app get() = application as MaterialFfmpegApp
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -43,12 +43,12 @@ class MainActivity : ComponentActivity() {
     // Keep the engine warm while visible (hides the ~1 s startup)
     override fun onStart() {
         super.onStart()
-        jobs.prewarm()
-        jobs.selfTestHardware()
+        app.prewarm()
+        app.selfTest.start()
     }
 
     override fun onStop() {
-        jobs.releasePrewarm()
+        app.releasePrewarm()
         super.onStop()
     }
 

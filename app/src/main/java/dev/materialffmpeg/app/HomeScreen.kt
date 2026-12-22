@@ -2,9 +2,11 @@
 
 package dev.materialffmpeg.app
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -372,6 +374,7 @@ private fun AudioGroup(vm: MainViewModel, s: OutputSettings, enabled: Boolean) {
 private fun EncoderOptions(vm: MainViewModel, encoder: String, options: Map<String, String>, enabled: Boolean, onChange: (Map<String, String>) -> Unit) {
     LaunchedEffect(encoder) { vm.loadHelp(encoder) }
     val help = vm.helps.collectAsStateWithLifecycle().value[encoder]
+    val loadError = vm.loadErrors.collectAsStateWithLifecycle().value[encoder]
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<AvOption?>(null) }
     options.forEach { (k, value) ->
@@ -389,9 +392,14 @@ private fun EncoderOptions(vm: MainViewModel, encoder: String, options: Map<Stri
     }
     ClickRow(
         stringResource(R.string.encoder_options, encoder),
-        help?.let { stringResource(R.string.encoder_options_add, it.options.size) } ?: stringResource(R.string.loading),
-        enabled && help != null,
-    ) { adding = true }
+        when {
+            help != null -> stringResource(R.string.encoder_options_add, help.options.size)
+            loadError != null -> stringResource(R.string.load_failed_retry)
+            else -> stringResource(R.string.loading)
+        },
+        enabled && (help != null || loadError != null),
+    ) { if (help != null) adding = true else vm.loadHelp(encoder) }
+    if (help == null && loadError != null) Note(loadError)
 
     if (adding && help != null) {
         SearchDialog(
@@ -454,10 +462,13 @@ private fun OptionEditDialog(o: AvOption, current: String?, onDismiss: () -> Uni
 private fun EncoderPickerDialog(vm: MainViewModel, video: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     LaunchedEffect(Unit) { vm.loadEncoders() }
     val all by vm.encoders.collectAsStateWithLifecycle()
+    val loadError = vm.loadErrors.collectAsStateWithLifecycle().value[MainViewModel.ENCODERS_KEY]
     val list = all.filter { if (video) it.isVideo && !it.isHardware else it.isAudio }
     SearchDialog(
         title = stringResource(if (video) R.string.video_encoders else R.string.audio_encoders, list.size),
         items = list,
+        loading = all.isEmpty() && loadError == null,
+        error = loadError,
         key = { it.name },
         matches = { e, q -> e.name.contains(q, true) || e.description.contains(q, true) },
         onDismiss = onDismiss,
@@ -472,7 +483,9 @@ private fun EncoderPickerDialog(vm: MainViewModel, video: Boolean, onDismiss: ()
 @Composable
 private fun <T> SearchDialog(
     title: String, items: List<T>, key: (T) -> String, matches: (T, String) -> Boolean,
-    onDismiss: () -> Unit, onPick: (T) -> Unit, row: @Composable (T) -> Unit,
+    onDismiss: () -> Unit, onPick: (T) -> Unit,
+    loading: Boolean = false, error: String? = null,
+    row: @Composable (T) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     val shown = if (query.isBlank()) items else items.filter { matches(it, query.trim()) }
@@ -482,7 +495,11 @@ private fun <T> SearchDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.search)) }, modifier = Modifier.fillMaxWidth())
-                if (items.isEmpty()) Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                when {
+                    error != null -> Text(stringResource(R.string.load_failed, error), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium)
+                    loading -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                }
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(shown, key = key) { item ->
                         Column(Modifier.fillMaxWidth().clickable { onPick(item) }.padding(vertical = 8.dp)) { row(item) }
@@ -785,5 +802,10 @@ private fun share(context: android.content.Context, uri: Uri, mime: String) {
 }
 
 private fun open(context: android.content.Context, uri: Uri, mime: String) {
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    } catch (_: ActivityNotFoundException) {
+        // No viewer for this type: say so instead of doing nothing
+        Toast.makeText(context, context.getString(R.string.no_app_to_open, mime), Toast.LENGTH_LONG).show()
+    }
 }
