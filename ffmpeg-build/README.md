@@ -14,6 +14,8 @@ Normally run through Docker (autotools, nasm, meson and so on are in the image; 
 
 What changed is rebuilt automatically: each library has a stamp made of its source, recipe, toolchain and the libraries before it, and FFmpeg one made of its source, patches, options and libraries.
 
+FFmpeg is built with `-O3`, the libraries with `-O2`, which makes the `.so` smaller. x264, VVenC and libwebp were 2-4% slower with `-O2` on a Snapdragon 888, so they keep `-O3` (`DEPS_O3` in `deps.sh`).
+
 Paths inside the container are `/work/...`, so host user names and such do not end up in the binaries.
 
 ## External libraries
@@ -33,7 +35,7 @@ Versions and SHA256 hashes are in `versions.sh`; the build recipes are in `deps.
 | zimg 3.0.6 | zscale (color space and HDR conversion) | WTFPL |
 | libass 0.17.5 + freetype 2.15.0 / harfbuzz 15.2.0 / fribidi 1.0.18 / fontconfig 2.18.4 / expat 2.11.0 / libunibreak 8.0.1 | Subtitle burn-in (subtitles / ass), drawtext | ISC / FTL / MIT / LGPL / MIT / MIT / zlib |
 | libxml2 2.15.4 | DASH input | MIT |
-| OpenSSL 3.5.9 (LTS) | https / tls | Apache 2.0 (compatible with GPLv3, hence `--enable-version3`) |
+| OpenSSL 3.5.9 (LTS, without algorithms that TLS and SRT do not need) | https / tls | Apache 2.0 (compatible with GPLv3, hence `--enable-version3`) |
 | srt 1.5.7 | SRT protocol | MPL 2.0 |
 | vid.stab 1.1.2 | Video stabilization (vidstabdetect / vidstabtransform) | GPL |
 | rubberband 4.0.0 | Speed changes that keep the pitch (rubberband) | GPL |

@@ -58,10 +58,10 @@ Objects are wired by hand in `MaterialFfmpegApp`. `minSdk` is 29, so `RELATIVE_P
 
 - A job runs from preparing to saving the output inside `JobForegroundService` (`mediaProcessing` on Android 15+, `dataSync` below) with a wake lock. The service is in the **UI process**, because that process creates, publishes and deletes the outputs. The engine is bound by it and shares its priority.
 - When the UI process dies anyway (crash, force stop), the engine exits as well. At the next start, `JobRunner` deletes what was left behind and says that the job was interrupted.
-- Android 15+ allows 6 hours a day in the background. When that is used up, FFmpeg is stopped like with Cancel, and the part finished until then is saved.
+- Android 15+ allows 6 hours a day in the background. When that is used up, FFmpeg is stopped with SIGINT and gets 10 minutes to finish the file, which is then saved. Android may freeze the app before that.
 - **Builder screen**: the output is a MediaStore entry (`Movies/MaterialFFmpeg`, `Music/MaterialFFmpeg`) with `IS_PENDING=1`, which FFmpeg writes through `content://`. It is published on success and deleted otherwise.
 - **Command screen**: `{in}` is the URI of the chosen file, `{out.ext}` a file in the cache. The command is split into arguments before they are filled in. On success everything written there goes to `Download/MaterialFFmpeg`; sets of files (HLS, DASH) get a folder of their own and keep their names.
-- **HW encoder hangs**: a job is ended when nothing advances for 15 s in the middle of an encode. Opening the input (up to 60 s) and finishing the file are excluded: `+faststart` rewrites the whole file without any progress. A retry with the SW encoder is offered, never done silently.
+- **HW encoder hangs**: a job is ended when nothing advances for 15 s in the middle of an encode, 60 s before its first frame, or 120 s near its end. The second pass of `+faststart`, which rewrites the whole file without any progress, does not count. A retry with the SW encoder is offered, never done silently.
 
 ### `content://`
 
@@ -73,7 +73,7 @@ Objects are wired by hand in `MaterialFfmpegApp`. `minSdk` is 29, so `RELATIVE_P
 ```kotlin
 interface IEngine {
     void execute(int tool, in String[] args, boolean withProgress, long stallTimeoutMs, IJobCallback callback);
-    void cancel(boolean graceful);
+    void cancel(long graceMs);
 }
 interface IJobCallback {
     void onLog(int stream, in String[] lines);
@@ -84,7 +84,7 @@ interface IJobCallback {
 ```
 
 - **One `EngineRun` per run** holds all of its state under one lock and is the handle to cancel it, so a cancel cannot get lost or hit another run. A run that was not handed over yet is not started at all (`CancelledBeforeStart`). Cancelling the collection of the events kills the process, because nobody would receive the result.
-- **Cancel** sends SIGINT, so FFmpeg finalizes the output, and kills the process after 5 s. The next run waits until the previous process is gone.
+- **Cancel** sends SIGINT, so FFmpeg finalizes the output, and kills the process after a grace period (5 s). The next run waits until the previous process is gone.
 - **The callbacks are not oneway.** Oneway calls are dropped when the receiver falls behind, which could lose log lines or even the result. Blocking slows the tool down instead.
 - **Why a run failed** comes from FFmpeg's log levels: the bridge installs an `av_log` callback that keeps the first 4 and the last 4 lines at `AV_LOG_ERROR` or worse, whatever `-loglevel` says. The cause comes first, followed by its consequences. Failures of the engine itself are added, and use the exit code `ENGINE_FAILURE`.
 - **Progress** comes from `-progress pipe:N -nostats`. `Stalled` is reported when frame, time and size stop changing. `emptyOutput` marks runs that end with exit code 0 although nothing was encoded.
@@ -95,7 +95,7 @@ interface IJobCallback {
 
 - `Compatibility` is the only place that knows what each container holds and what each encoder accepts (copying, encoding, track counts, channels, bitrates, sample rates, subtitles). `CommandBuilder`, the defaults and the UI ask it.
 - `CompatibilityTest` puts every combination offered for a set of awkward inputs (odd sizes, 5.1(side), 8 kHz mono, picture subtitles, timecode tracks, untagged HDR, ...) through the ffmpeg of the build machine. `JobRunnerTest` runs all SW and HW encoders on a device.
-- What cannot run is reported as a typed `Problem`, and what gets lost as a `Note`. The app turns both into text.
+- What cannot run is reported as a typed `Problem`, and tracks and covers that get lost as a `Note`. The app turns both into text.
 - Subtitles are kept where the container can hold them; text formats are converted.
 - The choices for "Other encoders…" and the option forms come from `ffmpeg -encoders` and `ffmpeg -h encoder=name`, cached until the app is updated.
 - **Color**: FFmpeg 9 takes the color tags from the frame and ignores `-color_primaries` / `-color_trc`, so they are set with `setparams`. HW encoders get all of them, because Qualcomm's write `ycgco` / `log316` when one is missing, and swscale fails with ENOSYS on files like that.
@@ -157,7 +157,7 @@ Always set: `-codec_name` (to pin the implementation) and `-operating_rate 240` 
 
 - The app is GPLv3. FFmpeg is configured with `--enable-gpl --enable-version3`, never with `--enable-nonfree`; libfdk-aac is not included.
 - `THIRD_PARTY_NOTICES.txt` lists the bundled software and its license texts, including code of other projects inside the libraries. `scripts/gen-third-party-notices.py` generates it from the sources of the build and fails when the versions do not match. It is shown under "Licenses" in the app.
-- Releases have an APK per ABI and a universal one, shrunk with R8 and signed. The `.so` is stored uncompressed for 16 KB pages.
+- Releases have an APK per ABI and a universal one, shrunk with R8 and signed. The native library is compressed in the APK: that halves the download, and takes about 30 MB more once installed.
 - The build runs under `/work` in a container and rewrites paths with `-ffile-prefix-map`, so no paths of the build machine are in the binaries.
 
 ## 8. Test devices

@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
     --clean-deps) CLEAN=1; CLEAN_DEPS=1 ;;
     --no-deps) WITH_DEPS=0 ;;
     --allow-missing) ALLOW_MISSING=1 ;;
-    -h|--help) sed -n 2,17p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,15p "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -97,8 +97,9 @@ build_abi() {
 
   local deps_prefix="$CACHE/deps/$abi"
   if [[ $CLEAN_DEPS == 1 ]]; then rm -rf "$deps_prefix" "$CACHE/depbuild/$abi"; fi
-  deps_select
+  DEPS_ENABLED=()
   if [[ $WITH_DEPS == 1 ]]; then
+    deps_select
     deps_build_all "$abi"
     local d flag
     for d in "${DEPS_ENABLED[@]}"; do

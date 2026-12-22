@@ -6,9 +6,14 @@
 
 # --- Toolchain ---------------------------------------------------------------
 
-# $1 = abi
+# -O2 makes the libraries smaller, and most run as fast as with -O3. These were 2-4% slower on a phone, so they keep -O3
+DEPS_O3=(x264 vvenc libwebp)
+
+# $1 = abi, $2 = name of the library (optional)
 deps_env() {
   DEP_ABI="$1"
+  DEP_OPT=2
+  [[ " ${DEPS_O3[*]} " == *" ${2:-} "* ]] && DEP_OPT=3
   case "$DEP_ABI" in
     arm64-v8a) DEP_TRIPLE=aarch64-linux-android; DEP_CPU=aarch64 ;;
     x86_64)    DEP_TRIPLE=x86_64-linux-android;  DEP_CPU=x86_64 ;;
@@ -21,7 +26,7 @@ deps_env() {
   export CXX="$TC/bin/${DEP_TRIPLE}${ANDROID_API}-clang++"
   export AR="$TC/bin/llvm-ar" RANLIB="$TC/bin/llvm-ranlib" NM="$TC/bin/llvm-nm"
   export STRIP="$TC/bin/llvm-strip" LD="$TC/bin/ld.lld"
-  DEP_CFLAGS="-O3 -fPIC -ffunction-sections -fdata-sections -ffile-prefix-map=$CACHE=."
+  DEP_CFLAGS="-O$DEP_OPT -fPIC -ffunction-sections -fdata-sections -ffile-prefix-map=$CACHE=."
   export CFLAGS="$DEP_CFLAGS" CXXFLAGS="$DEP_CFLAGS"
   export LDFLAGS="-L$PREFIX/lib"
   export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
@@ -47,7 +52,9 @@ PC
 dep_source() {
   local entry
   for entry in "${DEPS_SOURCES[@]}"; do
-    [[ "${entry%% *}" == "$1" ]] && { echo "${entry#* }" | tr -s ' '; return; }
+    local name url sha
+    read -r name url sha <<< "$entry"
+    [[ "$name" == "$1" ]] && { echo "$url $sha"; return; }
   done
   echo "unknown dep: $1" >&2
   return 1
@@ -74,6 +81,7 @@ dep_cmake() {  # $1 = source dir, $2 = build dir, rest = cmake args
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$DEP_ABI" -DANDROID_PLATFORM="$ANDROID_API" -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS_RELEASE="-O$DEP_OPT -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O$DEP_OPT -DNDEBUG" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -111,7 +119,7 @@ c_args = [$(printf "'%s', " $DEP_CFLAGS)]
 cpp_args = [$(printf "'%s', " $DEP_CFLAGS)]
 EOF
   meson setup "$src/_build" "$src" --cross-file "$src/cross.ini" \
-    --prefix "$PREFIX" --libdir lib --buildtype release \
+    --prefix "$PREFIX" --libdir lib --buildtype release -Doptimization="$DEP_OPT" \
     --default-library static -Db_staticpic=true "$@"
   ninja -C "$src/_build" -j "$JOBS" install
 }
@@ -316,11 +324,15 @@ build_openssl() {
     "$DEP_SRC/crypto/uid.c"
   command grep -q 'material-ffmpeg' "$DEP_SRC/crypto/uid.c" || { echo "uid.c patch failed" >&2; return 1; }
 
+  # Without the algorithms and protocols that TLS and SRT have no use for
+  local unused=(no-legacy no-engine no-cmp no-cms no-ts no-srp no-seed no-idea no-aria no-camellia no-sm2 no-sm3 no-sm4
+    no-mdc2 no-rmd160 no-whirlpool no-bf no-cast no-ml-dsa no-slh-dsa)
+
   # OpenSSL's android targets use the clang on PATH with --target
   (cd "$DEP_SRC" && env -u CC -u CXX -u AR -u RANLIB -u NM -u STRIP -u LD \
      PATH="$TC/bin:$PATH" ANDROID_NDK_ROOT="$NDK" \
      ./Configure "$target" -D__ANDROID_API__="$ANDROID_API" no-shared no-tests no-docs \
-       no-apps no-module --prefix="$PREFIX" --libdir=lib \
+       no-apps no-module "${unused[@]}" --prefix="$PREFIX" --libdir=lib \
      && env PATH="$TC/bin:$PATH" ANDROID_NDK_ROOT="$NDK" make -j "$JOBS" build_libs \
      && env PATH="$TC/bin:$PATH" ANDROID_NDK_ROOT="$NDK" make install_dev)
 }
@@ -553,12 +565,14 @@ deps_build_all() {
   deps_env "$1"
   DEPS_FAILED=()
   DEPS_KEY="$(printf '%s\n' "$NDK_VERSION" "$ANDROID_API" "$1" \
-    "$(declare -f deps_env dep_unpack dep_cmake dep_cmake_install dep_meson_install dep_autotools_install deps_sanitize_pc)" \
+    "$(declare -f deps_env dep_unpack dep_cmake dep_cmake_install dep_meson_install dep_autotools_install dep_prefix_syms deps_sanitize_pc)" \
+    "$(cat "$HERE/Dockerfile")" \
     | sha256sum | cut -d' ' -f1)"
   local d ok=()
   for d in "${DEPS_ENABLED[@]}"; do
     local stamp="$PREFIX/.stamp-$d"
-    DEPS_KEY="$(printf '%s\n' "$DEPS_KEY" "$(dep_source "$d")" "$(declare -f "build_$d")" | sha256sum | cut -d' ' -f1)"
+    deps_env "$1" "$d"
+    DEPS_KEY="$(printf '%s\n' "$DEPS_KEY" "$(dep_source "$d")" "$(declare -f "build_$d")" "$DEP_OPT" | sha256sum | cut -d' ' -f1)"
     if [[ "$(cat "$stamp" 2>/dev/null)" == "$DEPS_KEY" ]]; then ok+=("$d"); continue; fi
     log "[$1] dep: $d"
     local logf="$DEP_BUILD_ROOT/$d.log"
@@ -578,6 +592,8 @@ deps_build_all() {
       echo "  !! dep build failed: $d (log: $logf)" >&2
       tail -15 "$logf" | sed 's/^/     /' >&2
       DEPS_FAILED+=("$d")
+      # What follows is built against the old version of this one (or without it): it must not count as up to date later
+      DEPS_KEY="after a failure $RANDOM$RANDOM"
     fi
   done
   DEPS_ENABLED=("${ok[@]}")
