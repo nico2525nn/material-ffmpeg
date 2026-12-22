@@ -32,7 +32,8 @@ class MediaStoreOutput(private val context: Context) {
         insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), displayName, mime, "Download/$FOLDER")
 
     fun publish(uri: Uri) {
-        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        val rows = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        if (rows == 0) throw IOException("cannot publish $uri")
     }
 
     /**

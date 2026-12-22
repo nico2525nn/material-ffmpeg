@@ -40,11 +40,13 @@ android {
         applicationId = "dev.materialffmpeg"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // No ndk.abiFilters here: AGP rejects them together with ABI splits, and the splits below already
-        // limit the packaged ABIs (the engine module builds only mff.abis itself)
+        // The splits below do not limit the universal APK, so without this it also gets the 32-bit libraries of
+        // AndroidX and installs on devices the engine does not support. With a single ABI there is no universal
+        // APK, and AGP rejects abiFilters together with splits
+        if (abis.size > 1) ndk { abiFilters += abis }
     }
 
     // Per-ABI APKs (app-<abi>-release.apk) plus a universal APK with every ABI

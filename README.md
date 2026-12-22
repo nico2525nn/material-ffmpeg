@@ -29,7 +29,7 @@ What a device claims about its MediaCodec HW encoders and what actually works fr
 
 1. Reads the HW encoders (H.264 / HEVC / AV1 / VP9) from `MediaCodecList` with their claimed rate controls, 10-bit support and sizes (software implementations are excluded)
 2. When opened, **checks each untested combination (implementation × rate control, plus 10-bit for HEVC) by actually encoding one second**. While this runs, the video section shows "Testing HW encoders…"
-3. Saves the results and tests again after an OS update (drivers may change)
+3. Saves the results and tests again after an OS update (drivers may change) or an app update (FFmpeg may change)
 4. Offers only combinations that work at the input resolution and have not failed the test
 5. If a HW encoder still fails or stops responding during a job, offers to run it again with the SW encoder
 

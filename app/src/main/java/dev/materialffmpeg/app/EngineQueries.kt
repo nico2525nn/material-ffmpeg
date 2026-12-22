@@ -1,6 +1,7 @@
 package dev.materialffmpeg.app
 
 import android.content.Context
+import android.util.Log
 import dev.materialffmpeg.engine.EngineClient
 import dev.materialffmpeg.engine.EngineEvent
 import dev.materialffmpeg.engine.LogStream
@@ -30,15 +31,14 @@ class EngineQueries(
     }
 
     /** `ffmpeg -encoders` (cached until the app is updated) */
-    suspend fun encoders(): List<EncoderEntry> =
-        FfmpegHelp.parseEncoders(cachedText("encoders.txt", listOf("-hide_banner", "-encoders"))).also {
-            // An empty list means the output format changed, not that the build has no encoders
-            check(it.isNotEmpty()) { "could not parse the output of ffmpeg -encoders" }
-        }
+    suspend fun encoders(): List<EncoderEntry> = cached("encoders.txt", listOf("-hide_banner", "-encoders")) { text ->
+        // An empty list means the output could not be parsed, not that the build has no encoders
+        FfmpegHelp.parseEncoders(text).also { check(it.isNotEmpty()) { "could not parse the output of ffmpeg -encoders" } }
+    }
 
     /** `ffmpeg -h encoder=name` */
     suspend fun encoderHelp(name: String): EncoderHelp =
-        FfmpegHelp.parseEncoderHelp(name, cachedText("encoder-$name.txt", listOf("-hide_banner", "-h", "encoder=$name")))
+        cached("encoder-$name.txt", listOf("-hide_banner", "-h", "encoder=$name")) { FfmpegHelp.parseEncoderHelp(name, it) }
 
     private val helpDir by lazy {
         val stamp = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
@@ -48,14 +48,19 @@ class EngineQueries(
     }
     private val helpMutex = Mutex()
 
-    private suspend fun cachedText(file: String, args: List<String>): String = helpMutex.withLock {
+    /** The output is saved only once [parse] accepted it, so a bad one is not repeated until the next update */
+    private suspend fun <T> cached(file: String, args: List<String>, parse: (String) -> T): T = helpMutex.withLock {
         val f = File(helpDir, file)
-        if (f.exists()) return f.readText()
+        if (f.exists()) return parse(f.readText())
         val run = run(Tool.FFMPEG, args)
         check(run.finished.returnCode == 0) {
             context.getString(R.string.error_command_failed, "ffmpeg " + args.joinToString(" ")) + "\n" + run.failureMessage()
         }
-        run.stdout.also { f.writeText(it) }
+        val result = parse(run.stdout)
+        val tmp = File(helpDir, "$file.tmp")
+        tmp.writeText(run.stdout)
+        if (!tmp.renameTo(f)) Log.w("MffQueries", "cannot save $f") // only costs another run next time
+        result
     }
 
     private class Run(val stdout: String, val finished: EngineEvent.Finished) {

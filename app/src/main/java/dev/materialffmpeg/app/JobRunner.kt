@@ -8,6 +8,7 @@ import android.webkit.MimeTypeMap
 import dev.materialffmpeg.command.CommandLine
 import dev.materialffmpeg.engine.EngineClient
 import dev.materialffmpeg.engine.EngineEvent
+import dev.materialffmpeg.engine.EngineRun
 import dev.materialffmpeg.engine.Tool
 import dev.materialffmpeg.preset.CommandBuilder
 import dev.materialffmpeg.preset.MediaInfo
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 
 /** Title of jobs started from the command screen */
 const val COMMAND_JOB = "command"
@@ -79,6 +81,7 @@ class JobRunner(
     val log: StateFlow<List<String>> = _log.asStateFlow()
 
     @Volatile private var cancelRequested = false
+    @Volatile private var run: EngineRun? = null
     private var job: Job? = null
 
     val busy get() = _state.value is JobState.Running
@@ -100,14 +103,16 @@ class JobRunner(
         val hardware = encode?.encoder?.hardware == true
         val expected = (settings.endUs ?: info.durationUs) - (settings.startUs ?: 0)
         val label = encode?.encoder?.ffName ?: custom?.encoder ?: "copy"
-        val result = execute("ffmpeg", label, hardware, Tool.FFMPEG, args, expectedUs = expected)
+        val result = discardOnError(outUri, name) {
+            execute("ffmpeg", label, hardware, Tool.FFMPEG, args, expectedUs = expected)
+        }
         when {
             cancelRequested -> {
                 if (store.delete(outUri)) JobState.Idle
                 else JobState.Failed("ffmpeg", context.getString(R.string.error_partial_left, name))
             }
             result.succeeded -> {
-                store.publish(outUri)
+                discardOnError(outUri, name) { store.publish(outUri) }
                 JobState.Done("ffmpeg", listOf(outUri), spec.mime, input.size, store.describe(outUri).second,
                     SystemClock.elapsedRealtime() - started, label)
             }
@@ -145,8 +150,10 @@ class JobRunner(
         val saved = outputs.filter { it.exists() && it.length() > 0 }.map { f ->
             val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "application/octet-stream"
             store.createDownload(f.name, mime).also { uri ->
-                store.copyFrom(f, uri)
-                store.publish(uri)
+                discardOnError(uri, f.name) {
+                    store.copyFrom(f, uri)
+                    store.publish(uri)
+                }
             }
         }
         val mime = outputs.firstOrNull()?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) } ?: "*/*"
@@ -155,10 +162,9 @@ class JobRunner(
     }
 
     fun cancel() {
-        // Only a job of ours may be cancelled (the engine is otherwise used by the self-test or a query)
         if (!busy) return
-        cancelRequested = true
-        engine.cancel(graceful = true)
+        cancelRequested = true // first: execute() reads it after publishing its run, so one of the two sees the other
+        run?.cancel()
     }
 
     /** Dismisses the result */
@@ -195,9 +201,9 @@ class JobRunner(
         var crashed = false
         var hwStalled = false
         _state.value = JobState.Running(title, label, hardware, if (expectedUs > 0) 0f else null, 0.0, null, false)
-        // cancelled: a cancel pressed while the job was still preparing (self-test pause, engine start) stops it
-        // before the tool runs instead of being lost
-        engine.execute(tool, args, stallTimeoutMs = if (hardware) HW_STALL_MS else SW_STALL_MS, cancelled = { cancelRequested }).collect { e ->
+        val run = EngineRun().also { this.run = it }
+        if (cancelRequested) run.cancel() // pressed while the job was still preparing
+        engine.execute(tool, args, stallTimeoutMs = if (hardware) HW_STALL_MS else SW_STALL_MS, run = run).collect { e ->
             when (e) {
                 is EngineEvent.Log -> _log.update { (it + e.line).takeLast(MAX_LOG) }
                 is EngineEvent.ProgressUpdate -> {
@@ -209,7 +215,7 @@ class JobRunner(
                 is EngineEvent.Stalled -> if (hardware) {
                     // HW encoder hung: stop (the user decides whether to retry on SW)
                     hwStalled = true
-                    engine.cancel(graceful = false)
+                    run.cancel(graceful = false)
                 } else {
                     _state.update { s -> (s as? JobState.Running)?.copy(stalled = true) ?: s }
                 }
@@ -224,18 +230,32 @@ class JobRunner(
             crashed || f == null -> Result(false, context.getString(R.string.error_engine_crashed))
             f.emptyOutput -> Result(false, context.getString(R.string.error_empty_output))
             // The reason comes from FFmpeg's log levels (error or worse) and the engine, not from guessing at text
-            !f.succeeded -> Result(false, f.errors.takeLast(MAX_ERRORS).joinToString("\n").ifEmpty {
+            !f.succeeded -> Result(false, summarize(f.errors).ifEmpty {
                 context.getString(if (f.engineFailure) R.string.error_engine_crashed else R.string.error_exit_code, f.returnCode)
             })
             else -> Result(true, "")
         }
     }
 
+    /** The cause comes first and its consequences last, so long lists are cut in the middle */
+    private fun summarize(errors: List<String>): String =
+        (if (errors.size <= FIRST_ERRORS + LAST_ERRORS) errors
+        else errors.take(FIRST_ERRORS) + "…" + errors.takeLast(LAST_ERRORS)).joinToString("\n")
+
+    /** Runs [block] on a pending output. If it throws, the output is deleted, or the message says it was left behind */
+    private inline fun <T> discardOnError(uri: Uri, name: String, block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        if (store.delete(uri)) throw e
+        throw IOException((e.message ?: e.toString()) + "\n" + context.getString(R.string.error_partial_left, name), e)
+    }
+
     private companion object {
         const val HW_STALL_MS = 15_000L
         const val SW_STALL_MS = 60_000L
         const val MAX_LOG = 2000
-        const val MAX_ERRORS = 4
+        const val FIRST_ERRORS = 4
+        const val LAST_ERRORS = 2
         const val TAG = "MffJobs"
     }
 }

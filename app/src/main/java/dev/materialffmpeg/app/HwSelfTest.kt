@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import dev.materialffmpeg.engine.EngineClient
 import dev.materialffmpeg.engine.EngineEvent
+import dev.materialffmpeg.engine.EngineRun
 import dev.materialffmpeg.engine.Tool
 import dev.materialffmpeg.preset.RateMode
 import dev.materialffmpeg.preset.VideoEncoder
@@ -74,9 +75,7 @@ class HwSelfTest(
                 val out = File(dir, "t.mp4")
                 // A failure hides the combination until the next update, so one hiccup of the codec is not enough:
                 // it has to fail twice in a row
-                var ok = runOne(t, out)
-                if (ok == false) ok = runOne(t, out)
-                ok?.let { catalog.record(t, it) }
+                catalog.record(t, runOne(t, out) || runOne(t, out))
             }
             synchronized(lock) { wanted = false }
         } catch (e: CancellationException) {
@@ -92,8 +91,8 @@ class HwSelfTest(
         }
     }
 
-    /** true / false = the combination works / fails; null = interrupted (not recorded, tried again later) */
-    private suspend fun runOne(t: HwEncoderCatalog.Test, out: File): Boolean? {
+    /** Whether the combination works. When paused, this is cancelled and returns nothing */
+    private suspend fun runOne(t: HwEncoderCatalog.Test, out: File): Boolean {
         out.delete()
         val encoder = VideoEncoder.forCodec(t.codec).first { it.hardware }.ffName
         val args = buildList {
@@ -113,20 +112,17 @@ class HwSelfTest(
         var finished: EngineEvent.Finished? = null
         var stalled = false
         var crashed = false
-        var cancelledBeforeStart = false
-        engine.execute(Tool.FFMPEG, args, withProgress = false, stallTimeoutMs = STALL_MS).collect { e ->
+        val run = EngineRun()
+        engine.execute(Tool.FFMPEG, args, withProgress = false, stallTimeoutMs = STALL_MS, run = run).collect { e ->
             when (e) {
-                is EngineEvent.Stalled -> { stalled = true; engine.cancel(graceful = false) }
+                is EngineEvent.Stalled -> { stalled = true; run.cancel(graceful = false) }
                 is EngineEvent.Finished -> finished = e
                 EngineEvent.Crashed -> crashed = true
-                EngineEvent.CancelledBeforeStart -> cancelledBeforeStart = true
                 else -> Unit
             }
         }
-        // Paused while the tool was finishing, or someone sent SIGINT (exit code 255): says nothing about the encoder
-        currentCoroutineContext().ensureActive()
+        currentCoroutineContext().ensureActive() // paused while the tool was finishing: do not record anything
         val f = finished
-        if (f?.returnCode == SIGINT_EXIT || cancelledBeforeStart) return null
         val ok = f != null && f.succeeded && !stalled && out.length() > 0
         // A failed combination is hidden from the UI, so keep the reason findable in logcat
         if (!ok) Log.i(TAG, "HW self-test ${t.key} failed: rc=${f?.returnCode} empty=${f?.emptyOutput} " +
@@ -137,6 +133,5 @@ class HwSelfTest(
     private companion object {
         const val TAG = "MffHwTest"
         const val STALL_MS = 10_000L
-        const val SIGINT_EXIT = 255
     }
 }
