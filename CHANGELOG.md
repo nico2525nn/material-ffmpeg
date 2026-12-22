@@ -2,28 +2,22 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-22
 
 ### Fixed
 
-- **Failures are no longer swallowed.** A read error on the log pipes was treated as end of file, a failed stdout/stderr redirection was ignored (the tool then ran with no log at all), and an exception from the native call only reached logcat. All of them now reach the app with their cause
-- **Why a run failed is taken from FFmpeg's log levels** (lines at error level or worse, captured by an `av_log` callback) instead of searching the log for words like "Error"
-- **A cancel pressed while a job is still preparing is no longer lost.** It used to be ignored until the encode had run to the end
-- The incomplete output of a failed or cancelled job is reported when it cannot be deleted, instead of being left behind silently
-- "Open" says when no app can open the output instead of doing nothing
-- Loading the encoder list or an encoder's options shows the error and can be retried, instead of a spinner that never stops (also fixed: the spinner shown once every option had been added)
-- Invalid extra options can no longer be dropped silently when running
-- The CA bundle for HTTPS is built by parsing each system certificate as X.509; unreadable files are logged by name, an empty bundle is reported, and the bundle is replaced atomically
-- **HW encodes no longer fail at random with "Invalid argument"** (rare; seen with H.264 CBR on a Snapdragon 888). FFmpeg dropped the data of a MediaCodec buffer that also carried the end-of-stream flag; the same bug could lose the last frame of an encode. Fixed with a patch to `mediacodecenc.c`
-- One failed attempt no longer hides a HW encoder mode until the next update: the self-test records a failure only when it happens twice in a row
-- `-Pmff.abis=<abi>` builds work again for the app (ABI splits and `ndk.abiFilters` conflicted)
+- HW encodes failed now and then with "Invalid argument", or lost the last frame without any error. FFmpeg dropped the data when MediaCodec returned the last frame and the end-of-stream flag in one buffer
+- Cancel did nothing while a job was still preparing; the encode ran to the end
+- A failed job shows FFmpeg's error messages, starting with the cause. Before, it showed whichever log line looked like an error
+- Failures that were ignored are now reported: an unfinished output that cannot be deleted, an encoder list that cannot be loaded (it can be retried), and no app to open the output
+- An unfinished output stayed in the media library when the engine failed to start or saving to Downloads failed
+- A single failed attempt hid a HW encoder mode until the next update. The self-test now needs two failures in a row
 
 ### Changed
 
-- The HW self-test never makes the user wait: probing a file, loading encoder help or starting a job pauses it, and it resumes afterwards. Interrupted checks are not recorded as failures, and each failure's reason is logged
-- HW self-test results are also discarded when the app (and with it the bundled FFmpeg) is updated, not only after an OS update
-- FFmpeg and all external libraries are built for API 29, matching the app's minSdk
-- `JobRunner` was split: `EngineQueries` (ffprobe and encoder help) and `HwSelfTest` are separate, and `MaterialFfmpegApp` wires them together
+- Opening a file or starting a job pauses the HW encoder self-test instead of waiting for it
+- The self-test also runs again after an app update, not only after an OS update
+- FFmpeg and its libraries are built for API 29, the app's minimum
 
 ## [0.2.0] - 2026-12-13
 
@@ -82,5 +76,6 @@ First release.
 - Long encodes may be stopped by the Android 15+ foreground service limit (6 hours per 24 hours)
 - 32-bit devices (`armeabi-v7a` / `x86`) are not supported
 
+[0.2.1]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.1
 [0.2.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.0
 [0.1.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.1.0
