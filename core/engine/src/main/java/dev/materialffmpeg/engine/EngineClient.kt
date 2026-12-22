@@ -8,14 +8,13 @@ import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
 import androidx.core.content.ContextCompat
+import dev.materialffmpeg.engine.EngineRun.State
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -29,28 +28,17 @@ class EngineClient private constructor(context: Context) {
 
     private val app = context.applicationContext
     private val mutex = Mutex()
-    @Volatile private var previousDeath: CompletableDeferred<Unit>? = null
-    @Volatile private var current: IEngine? = null
-
-    /** Guards [collectors], the [current] handover and [pendingCancel] so a cancel can never fall between them */
-    private val cancelLock = Any()
-    /** Flows being collected, including those still waiting for the mutex, the previous process or the bind */
-    private var collectors = 0
-    /**
-     * cancel() arrived while a job was still waiting to start: the tool is then not started at all
-     * ([EngineEvent.CancelledBeforeStart]) instead of the cancel being lost
-     */
-    private var pendingCancel = false
+    /** Completes when the process of the last started run is gone. Only touched while holding [mutex] */
+    private var previousDeath: CompletableDeferred<Unit>? = null
 
     /**
-     * Runs a tool and emits log, progress and exit as events.
-     * Cancelling the collection cancels the job gracefully (SIGINT) as well.
+     * Runs a tool and emits log, progress and exit as events. To stop a run and still get its result, use [run].
+     * Cancelling the collection kills the process, because nobody would receive the result.
      *
      * @param stallTimeoutMs emit [EngineEvent.Stalled] when progress does not advance for this long (0 = off)
      * @param foreground true runs as a foreground service (continues after the app is closed).
      *   false runs only while bound (for headless runs such as instrumentation tests).
-     * @param cancelled checked when the engine is ready, under the same lock as [cancel]: if it says true, the
-     *   tool is not started. Lets a caller that flags its own cancellation before calling [cancel] close every gap.
+     * @param run handle to cancel this run; use a new one for each call
      */
     fun execute(
         tool: Tool,
@@ -58,15 +46,16 @@ class EngineClient private constructor(context: Context) {
         withProgress: Boolean = true,
         stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
         foreground: Boolean = true,
-        cancelled: () -> Boolean = { false },
+        run: EngineRun = EngineRun(),
     ): Flow<EngineEvent> = callbackFlow {
         mutex.lock()
         var conn: ServiceConnection? = null
-        var finished = false
+        var death: CompletableDeferred<Unit>? = null
         try {
             previousDeath?.let { withTimeoutOrNull(PREVIOUS_EXIT_TIMEOUT_MS) { it.await() } }
-            val death = CompletableDeferred<Unit>()
-            previousDeath = death
+            val processDeath = CompletableDeferred<Unit>()
+            death = processDeath
+            previousDeath = processDeath
 
             val callback = object : IJobCallback.Stub() {
                 override fun onLog(stream: Int, line: String) {
@@ -84,7 +73,7 @@ class EngineClient private constructor(context: Context) {
                 }
 
                 override fun onFinished(returnCode: Int, emptyOutput: Boolean, errors: String?) {
-                    finished = true
+                    if (run.end() == State.ENDED) return
                     trySend(EngineEvent.Finished(returnCode, emptyOutput, errors?.lines().orEmpty()))
                     close()
                 }
@@ -94,9 +83,8 @@ class EngineClient private constructor(context: Context) {
             conn = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                     val onDeath = IBinder.DeathRecipient {
-                        death.complete(Unit)
-                        current = null
-                        if (!finished) {
+                        processDeath.complete(Unit)
+                        if (run.end() != State.ENDED) {
                             trySend(EngineEvent.Crashed)
                             close()
                         }
@@ -108,20 +96,15 @@ class EngineClient private constructor(context: Context) {
                         return
                     }
                     val engine = IEngine.Stub.asInterface(binder)
-                    val cancelNow = synchronized(cancelLock) {
-                        val c = pendingCancel || cancelled()
-                        if (!c) current = engine
-                        c
-                    }
-                    if (cancelNow) {
-                        finished = true
-                        trySend(EngineEvent.CancelledBeforeStart)
-                        close()
-                        return
-                    }
                     try {
-                        if (foreground) ContextCompat.startForegroundService(app, intent)
-                        engine.execute(tool.id, args.toTypedArray(), withProgress, stallTimeoutMs, callback)
+                        val started = run.start(engine) {
+                            if (foreground) ContextCompat.startForegroundService(app, intent)
+                            engine.execute(tool.id, args.toTypedArray(), withProgress, stallTimeoutMs, callback)
+                        }
+                        if (!started && run.end() != State.ENDED) {
+                            trySend(EngineEvent.CancelledBeforeStart)
+                            close()
+                        }
                     } catch (e: Exception) {
                         close(e)
                     }
@@ -137,16 +120,13 @@ class EngineClient private constructor(context: Context) {
         }
 
         awaitClose {
-            if (!finished) cancelQuietly(current, graceful = true)
+            if (run.end() == State.STARTED) run.kill()
+            // The process only exits after a job. Without one, the next run must not wait for its death
+            if (!run.wasStarted) death?.complete(Unit)
             conn?.let(::unbindQuietly)
-            synchronized(cancelLock) { current = null; pendingCancel = false }
             mutex.unlock()
         }
-    }.buffer(Channel.UNLIMITED)
-        // Counted from the moment collection starts (the producer above starts later), so a cancel() issued right
-        // after collecting begins is already seen as pending
-        .onStart { synchronized(cancelLock) { collectors++ } }
-        .onCompletion { synchronized(cancelLock) { collectors-- } } // With the default of 64, trySend drops lines on large logs (-filters, etc.)
+    }.buffer(Channel.UNLIMITED) // With the default of 64, trySend drops lines on large logs (-filters, etc.)
 
     private var warm: ServiceConnection? = null
 
@@ -169,24 +149,6 @@ class EngineClient private constructor(context: Context) {
         warm = null
     }
 
-    /** Cancels the running job. graceful = false kills the process immediately */
-    fun cancel(graceful: Boolean = true) {
-        val engine = synchronized(cancelLock) {
-            if (collectors > 0 && current == null) pendingCancel = true
-            current
-        }
-        cancelQuietly(engine, graceful)
-    }
-
-    /** The engine may already be dead (job finished, crashed, killed); that is the only failure ignored */
-    private fun cancelQuietly(engine: IEngine?, graceful: Boolean) {
-        try {
-            engine?.cancel(graceful)
-        } catch (e: RemoteException) {
-            Log.d(EngineService.TAG, "cancel: engine already gone ($e)")
-        }
-    }
-
     /** unbindService throws IllegalArgumentException when the connection is no longer registered */
     private fun unbindQuietly(conn: ServiceConnection) {
         try {
@@ -197,7 +159,8 @@ class EngineClient private constructor(context: Context) {
     }
 
     companion object {
-        private const val PREVIOUS_EXIT_TIMEOUT_MS = 3_000L
+        /** Longer than a graceful cancel can take, or the next run would bind to a process that is already used */
+        private const val PREVIOUS_EXIT_TIMEOUT_MS = EngineService.GRACEFUL_TIMEOUT_MS + 2_000L
         const val DEFAULT_STALL_TIMEOUT_MS = 30_000L
 
         @Volatile private var instance: EngineClient? = null

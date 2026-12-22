@@ -18,6 +18,9 @@ internal object FfmpegNative {
     @JvmStatic external fun nativeRun(tool: Int, args: Array<String>): Int
     @JvmStatic external fun nativeCancel()
 
-    /** Log lines at AV_LOG_ERROR or worse from the last run, '\n'-separated, oldest first; null if none */
-    @JvmStatic external fun nativeErrors(): String?
+    /**
+     * Log lines at AV_LOG_ERROR or worse from the last run (the first and the last few), '\n'-separated, oldest first;
+     * null if none. UTF-8 bytes rather than a String: a truncated line can end inside a character, which JNI rejects
+     */
+    @JvmStatic external fun nativeErrors(): ByteArray?
 }

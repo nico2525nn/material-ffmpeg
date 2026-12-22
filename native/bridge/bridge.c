@@ -30,25 +30,29 @@ enum { TOOL_FFMPEG = 0, TOOL_FFPROBE = 1 };
 static jobject g_app_ctx;
 
 // --- Error capture ---------------------------------------------------------------------------
-// Keeps the last ERROR_MAX log lines at AV_LOG_ERROR or worse, so the app can say why a run failed
-// from FFmpeg's own log levels instead of guessing from the text. Captured whatever -loglevel says.
-#define ERROR_MAX 8
+// Keeps log lines at AV_LOG_ERROR or worse, so the app can say why a run failed from FFmpeg's own
+// log levels instead of guessing from the text. Captured whatever -loglevel says.
+// One cause is followed by many consequences ("Task finished with error", "Nothing was written"),
+// so the first lines are kept for good and only the rest goes through a ring buffer.
+#define ERROR_HEAD 4
+#define ERROR_TAIL 4
 #define ERROR_LEN 512
 
 static pthread_mutex_t g_err_lock = PTHREAD_MUTEX_INITIALIZER;
-static char g_err[ERROR_MAX][ERROR_LEN];
-static int g_err_count;      // lines stored (<= ERROR_MAX)
-static int g_err_next;       // ring buffer write position
+static char g_err_head[ERROR_HEAD][ERROR_LEN];
+static char g_err_tail[ERROR_TAIL][ERROR_LEN];
+static int g_err_count;             // lines seen, including the ones overwritten in the tail
 static char g_err_line[ERROR_LEN];  // line being assembled (messages can arrive in pieces)
-static int g_err_prefix = 1;
+static int g_err_prefix = 1;        // updated by av_log_format_line2: 1 = the last message ended its line
 
 static void store_error_line(void) {
     size_t len = strlen(g_err_line);
     while (len > 0 && (g_err_line[len - 1] == '\n' || g_err_line[len - 1] == '\r')) g_err_line[--len] = '\0';
     if (len > 0) {
-        memcpy(g_err[g_err_next], g_err_line, len + 1);
-        g_err_next = (g_err_next + 1) % ERROR_MAX;
-        if (g_err_count < ERROR_MAX) g_err_count++;
+        char *slot = g_err_count < ERROR_HEAD ? g_err_head[g_err_count]
+                                              : g_err_tail[(g_err_count - ERROR_HEAD) % ERROR_TAIL];
+        memcpy(slot, g_err_line, len + 1);
+        g_err_count++;
     }
     g_err_line[0] = '\0';
 }
@@ -62,30 +66,37 @@ static void capture_log(void *avcl, int level, const char *fmt, va_list vl) {
         av_log_format_line2(avcl, level, fmt, copy, part, sizeof(part), &g_err_prefix);
         size_t used = strlen(g_err_line);
         strncat(g_err_line, part, sizeof(g_err_line) - used - 1);
-        size_t len = strlen(g_err_line);
-        if (len > 0 && g_err_line[len - 1] == '\n') store_error_line();
+        // Not judged by a trailing '\n' in the buffer: a line longer than ERROR_LEN loses it
+        if (g_err_prefix) store_error_line();
         pthread_mutex_unlock(&g_err_lock);
         va_end(copy);
     }
     av_log_default_callback(avcl, level, fmt, vl);
 }
 
-// Error lines of the last run, oldest first, separated by '\n'. NULL if there were none.
-JNIEXPORT jstring JNICALL
+// Error lines of the last run as UTF-8, oldest first, separated by '\n'. NULL if there were none.
+JNIEXPORT jbyteArray JNICALL
 Java_dev_materialffmpeg_engine_FfmpegNative_nativeErrors(JNIEnv *env, jclass clazz) {
     (void) clazz;
-    char out[ERROR_MAX * ERROR_LEN];
-    out[0] = '\0';
+    char out[(ERROR_HEAD + ERROR_TAIL) * ERROR_LEN];
+    size_t len = 0;
     pthread_mutex_lock(&g_err_lock);
     if (g_err_line[0]) store_error_line(); // a last message without a newline
+    int first_tail = g_err_count - ERROR_TAIL > ERROR_HEAD ? g_err_count - ERROR_TAIL : ERROR_HEAD;
     for (int i = 0; i < g_err_count; i++) {
-        int idx = (g_err_next - g_err_count + i + ERROR_MAX) % ERROR_MAX;
-        if (out[0]) strcat(out, "\n");
-        strcat(out, g_err[idx]);
+        if (i == ERROR_HEAD) i = first_tail;
+        if (i >= g_err_count) break;
+        const char *line = i < ERROR_HEAD ? g_err_head[i] : g_err_tail[(i - ERROR_HEAD) % ERROR_TAIL];
+        size_t n = strlen(line); // < ERROR_LEN, so with the separator every line fits its share of out
+        if (len > 0) out[len++] = '\n';
+        memcpy(out + len, line, n);
+        len += n;
     }
-    int empty = g_err_count == 0;
     pthread_mutex_unlock(&g_err_lock);
-    return empty ? NULL : (*env)->NewStringUTF(env, out);
+    if (len == 0) return NULL;
+    jbyteArray result = (*env)->NewByteArray(env, (jsize) len);
+    if (result) (*env)->SetByteArrayRegion(env, result, 0, (jsize) len, (const jbyte *) out);
+    return result;
 }
 
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {

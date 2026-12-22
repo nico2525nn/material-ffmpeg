@@ -2,6 +2,8 @@ package dev.materialffmpeg.engine
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -62,11 +64,12 @@ class EngineTest {
     fun gracefulCancelFinalizesOutput() = runBlocking {
         val out = File(context.cacheDir, "cancel.mkv").apply { delete() }
         // Cancel once a second of output exists (a fixed delay raced with the engine start)
+        val handle = EngineRun()
         var cancelled = false
-        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}") { e ->
+        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}", run = handle) { e ->
             if (!cancelled && e is EngineEvent.ProgressUpdate && e.progress.outTimeUs > 1_000_000) {
                 cancelled = true
-                EngineClient.get(context).cancel(graceful = true)
+                handle.cancel(graceful = true)
             }
         }
         assertEquals(r.log, 255, r.returnCode)
@@ -75,22 +78,68 @@ class EngineTest {
         assertTrue(probe.stdout, probe.stdout.trim().toDouble() > 0.5)
     }
 
-    /**
-     * A cancel that arrives while the job is still waiting for the engine (previous process exit, bind) is not
-     * lost. Without the fix the 60 s encode below ran to the end with exit code 0.
-     */
+    /** A cancel that arrives while the job still waits for the engine is not lost, and costs the next run no time */
     @Test
     fun cancelBeforeStartIsNotLost() = runBlocking {
         val out = File(context.cacheDir, "early.mkv").apply { delete() }
-        val started = System.nanoTime()
+        val handle = EngineRun()
         // runBlocking is single-threaded: the job runs until it waits for the bind before cancel() below runs
-        val result = async { run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}") }
+        val result = async { run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}", run = handle) }
         yield()
-        EngineClient.get(context).cancel(graceful = true)
+        handle.cancel()
         val r = result.await()
+        assertTrue(r.log, r.events.last() is EngineEvent.CancelledBeforeStart)
+        assertFalse(out.exists())
+        // That process never ran a tool and stays alive, so waiting for its death would run into the timeout
+        val started = System.nanoTime()
+        assertEquals(0, run("ffmpeg -version").returnCode)
         val seconds = (System.nanoTime() - started) / 1e9
-        assertTrue("took $seconds s: ${r.events.takeLast(3)}", seconds < 20)
-        assertTrue(r.log, r.events.any { it is EngineEvent.CancelledBeforeStart } || r.returnCode == 255)
+        assertTrue("the next run took $seconds s", seconds < 3)
+    }
+
+    /** Abandoning a run that ignores SIGINT (asleep until its next frame) does not break or delay the next one */
+    @Test
+    fun abandonedRunDoesNotBlockTheNext() = runBlocking {
+        val args = "-re -f lavfi -i testsrc2=s=320x240:r=0.05 -t 60 -f null -".split(" ")
+        val job = launch {
+            EngineClient.get(context).execute(Tool.FFMPEG, args, foreground = false).collect { e ->
+                if (e is EngineEvent.Log && "Press [q]" in e.line || e is EngineEvent.ProgressUpdate) this@launch.cancel()
+            }
+        }
+        job.join()
+        val started = System.nanoTime()
+        val r = run("ffmpeg -version")
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertEquals(r.log, 0, r.returnCode)
+        assertTrue("the next run took $seconds s", seconds < 4)
+    }
+
+    /** Cancelling a run that already ended does not touch the next one */
+    @Test
+    fun lateCancelDoesNotHitTheNextRun() = runBlocking {
+        val handle = EngineRun()
+        assertEquals(0, run("ffmpeg -version", run = handle).returnCode)
+        handle.cancel(graceful = false)
+        val r = run("ffmpeg -version") { handle.cancel(graceful = false) }
+        assertEquals(r.log, 0, r.returnCode)
+    }
+
+    /** The cause is among the reported errors although FFmpeg logs many consequences after it */
+    @Test
+    fun errorsKeepTheCause() = runBlocking {
+        val r = run("ffmpeg -f lavfi -i testsrc2=d=1 -c:v libx264 -profile:v nonsense -f null -")
+        assertTrue(r.returnCode != 0)
+        assertTrue(r.errors.toString(), r.errors.take(4).any { "nonsense" in it })
+        assertTrue(r.errors.toString(), r.errors.size <= 8)
+    }
+
+    /** An error line longer than the buffer is cut, also inside a multi-byte character, and later lines still arrive */
+    @Test
+    fun longErrorLineIsCut() = runBlocking {
+        val r = run("ffmpeg -f lavfi -i testsrc2=d=1 -vf nosuchfilter=x${"あ".repeat(600)} -f null -")
+        assertTrue(r.returnCode != 0)
+        assertTrue(r.errors.toString(), r.errors.any { it.length < 512 && "ああ" in it })
+        assertTrue(r.errors.toString(), r.errors.size > 1 && "ああ" !in r.errors.last())
     }
 
     /** Detects that nothing was encoded even when the exit code is 0 */
@@ -110,12 +159,13 @@ class EngineTest {
         // With -re the input yields one frame every 10 s, so the output time does not advance for a while.
         // Cancel on the first Stalled (a fixed delay raced with a slow engine start). A hung tool cannot react to
         // SIGINT while it sleeps until the next frame, so this is the forced cancel the app uses for hangs
+        val handle = EngineRun()
         var cancelled = false
         val started = System.nanoTime()
-        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=0.1 -t 30 -c:v mpeg4 ${out.absolutePath}", stallTimeoutMs = 2_000) { e ->
+        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=0.1 -t 30 -c:v mpeg4 ${out.absolutePath}", stallTimeoutMs = 2_000, run = handle) { e ->
             if (!cancelled && e is EngineEvent.Stalled) {
                 cancelled = true
-                EngineClient.get(context).cancel(graceful = false)
+                handle.cancel(graceful = false)
             }
         }
         val seconds = (System.nanoTime() - started) / 1e9

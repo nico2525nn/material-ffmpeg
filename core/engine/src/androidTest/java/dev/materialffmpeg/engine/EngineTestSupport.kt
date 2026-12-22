@@ -26,6 +26,7 @@ internal data class RunResult(
     val crashed: Boolean,
     val events: List<EngineEvent>,
 ) {
+    val errors get() = events.filterIsInstance<EngineEvent.Finished>().firstOrNull()?.errors.orEmpty()
     val stalls get() = events.filterIsInstance<EngineEvent.Stalled>()
     val stdout get() = events.filterIsInstance<EngineEvent.Log>().filter { it.stream == LogStream.STDOUT }
         .joinToString("\n") { it.line }
@@ -34,11 +35,11 @@ internal data class RunResult(
 }
 
 /** Runs headlessly (foreground = false) and also writes the log to logcat with the MffDev tag */
-internal suspend fun run(command: String, stallTimeoutMs: Long = 0, onEvent: (EngineEvent) -> Unit = {}): RunResult {
+internal suspend fun run(command: String, stallTimeoutMs: Long = 0, run: EngineRun = EngineRun(), onEvent: (EngineEvent) -> Unit = {}): RunResult {
     val (tool, args) = parse(command)
     Log.i(TAG, "RUN $tool $args")
     val started = System.nanoTime()
-    val events = EngineClient.get(context).execute(tool, args, stallTimeoutMs = stallTimeoutMs, foreground = false)
+    val events = EngineClient.get(context).execute(tool, args, stallTimeoutMs = stallTimeoutMs, foreground = false, run = run)
         .onEach {
             onEvent(it)
             if (it is EngineEvent.Log) Log.i(TAG, it.line)

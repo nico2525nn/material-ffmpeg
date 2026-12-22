@@ -157,7 +157,7 @@ class EngineService : Service() {
         watchdog.stop()
 
         running.set(false)
-        val errors = (engineErrors.toList() + FfmpegNative.nativeErrors()?.lines().orEmpty()).takeIf { it.isNotEmpty() }
+        val errors = (engineErrors.toList() + FfmpegNative.nativeErrors()?.toString(Charsets.UTF_8)?.lines().orEmpty()).takeIf { it.isNotEmpty() }
         safe { cb.onFinished(rc, emptyOutput, errors?.joinToString("\n")) }
         releaseWakeLock()
         main.post {
@@ -251,7 +251,7 @@ class EngineService : Service() {
         const val ALREADY_USED = "engine process already used"
         private const val CHANNEL_ID = "engine"
         private const val NOTIFICATION_ID = 1
-        private const val GRACEFUL_TIMEOUT_MS = 5_000L
+        const val GRACEFUL_TIMEOUT_MS = 5_000L
         private const val READER_JOIN_MS = 2_000L
         private const val EXIT_DELAY_MS = 200L
         private const val WAKE_LOCK_MAX_MS = 6 * 60 * 60 * 1000L
