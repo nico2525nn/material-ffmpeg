@@ -95,6 +95,38 @@ DEPS = [
      [], ["LGPL-2.1"]),
 ]
 
+# Third-party code inside the libraries above, as far as it is compiled in: (names in DEPS, display name, license, file)
+# "#header" takes the first comment with a copyright notice instead of the whole file
+BUNDLED = [
+    (["libbluray"], "libudfread", "LGPL-2.1-or-later", None),
+    (["vmaf"], "LIBSVM", "BSD-3-Clause", "libvmaf/src/svm.h#header"),
+    (["vmaf"], "iqa (Tom Distler)", "BSD-3-Clause", "libvmaf/src/feature/iqa/convolve.c#header"),
+    (["vmaf"], "PSNR-HVS (Xiph.Org, from Daala)", "BSD-2-Clause", "libvmaf/src/feature/third_party/xiph/psnr_hvs.c#header"),
+    (["svtav1", "aom"], "FAST corner detection (fastfeat)", "BSD-3-Clause", "third_party/fastfeat/LICENSE"),
+    (["svtav1"], "Safe String Library", "MIT", "third_party/safestringlib/LICENSE"),
+    (["aom"], "vector (Peter Goldsborough)", "MIT", "third_party/vector/LICENSE"),
+    (["libvpx", "aom"], "libyuv", "BSD-3-Clause", "third_party/libyuv/LICENSE"),
+    (["libvpx", "aom"], "x86inc (from x264)", "ISC", "third_party/x86inc/LICENSE"),
+    (["vvenc"], "SIMD Everywhere (SIMDe)", "MIT", "thirdparty/simde/COPYING"),
+    (["vvenc"], "JSON for Modern C++", "MIT", "thirdparty/nlohmann_json/LICENSE.MIT"),
+    (["rubberband"], "KISS FFT", "BSD-3-Clause", "src/ext/kissfft/COPYING"),
+    (["rubberband"], "Speex resampler", "BSD-3-Clause", "src/ext/speex/COPYING"),
+    (["rubberband"], "neon_mathfun / sse_mathfun (Julien Pommier)", "Zlib", "src/ext/pommier/neon_mathfun.h#header"),
+    (["opus"], "KISS FFT (in CELT)", "BSD-2-Clause", "celt/kiss_fft.c#header"),
+    (["speex"], "KISS FFT (in Speex)", "BSD-3-Clause", "libspeex/kiss_fft.c#header"),
+    (["speex", "vorbis"], "LPC code from GSM 06.10", "TU-Berlin-2.0", "libspeex/lpc.c#header"),
+    (["mysofa"], "kdtree", "BSD-3-Clause", "src/hrtf/kdtree.h#header"),
+    (["mysofa"], "Speex resampler (in libmysofa)", "BSD-3-Clause", "src/resampler/speex_resampler.c#header"),
+    (["gme"], "emu2413", "MIT", "gme/ext/LICENSE"),
+    (["srt"], "UDT", "BSD-3-Clause", "srtcore/epoll.cpp#header|University of Illinois"),
+    (["srt"], "MD5 (L. Peter Deutsch)", "Zlib", "srtcore/md5.cpp#header"),
+    (["soxr"], "PFFFT / FFTPACK", "FFTPACK license", "src/pffft.h#header"),
+    (["libass"], "strtod", "ISC-style (University of California, Sun Microsystems)", "libass/ass_strtod.c#header"),
+    (["libxml2"], "timsort (Christopher Swenson)", "MIT", "timsort.h#header"),
+    (["freetype"], "BDF driver", "MIT", "src/bdf/bdflib.c#header"),
+    (["harfbuzz"], "Tables generated from Microsoft's USE data", "MIT", "src/ms-use/COPYING"),
+]
+
 # Dependencies of the app (Kotlin) side: key in gradle/libs.versions.toml -> display name
 ANDROID_LIBS = [
     ("kotlin", "Kotlin standard library"),
@@ -133,6 +165,23 @@ def dep_file(name, spec):
             out.append(line)
         text = "\n".join(out).rstrip() + "\n"
     return path, text
+
+
+def header(path, marker):
+    """The first comment of a source file that contains the marker"""
+    comments = re.findall(r"/\*.*?\*/|(?:^[ \t]*//.*\n)+", read(path), re.S | re.M)
+    hit = next((c for c in comments if marker.lower() in c.lower()), None)
+    if hit is None:
+        sys.exit(f"no comment with {marker!r} in {path}")
+    lines = [re.sub(r"^\s*(/\*+|\*+/|\*(?=\s|$)|//)?\s?", "", line) for line in hit.splitlines()]
+    return "\n".join(re.sub(r"\s*\*+/\s*$", "", line).rstrip() for line in lines).strip() + "\n"
+
+
+def bundled_text(name, spec):
+    spec, _, marker = spec.partition("|")
+    path, _, part = spec.partition("#")
+    path = one(os.path.join(DEPSRC, name, "*", path))
+    return header(path, marker or "copyright") if part else read(path)
 
 
 def check_versions():
@@ -184,7 +233,7 @@ def main():
     w("")
     w("The complete source code of this app (the app, the JNI bridge native/bridge, and the build")
     w("scripts for FFmpeg and the external libraries in ffmpeg-build/) is published in the repository")
-    w("below. The source matching an APK is at the tag named after the release (e.g. v0.2.0).")
+    w("below. The source matching an APK is at the tag named after the release (e.g. v0.2.2).")
     w("")
     w(f"    {SOURCE_URL}")
     w("")
@@ -205,6 +254,12 @@ def main():
         w(f"{i:>2}. {name} {ver}")
         w(f"    License:  {lic}")
         w(f"    Homepage: {url}")
+    w("")
+    w("Some of these libraries contain code of other projects:")
+    w("")
+    labels = {d[0]: d[1] for d in DEPS}
+    for names, label, lic, _ in BUNDLED:
+        w(f"  - {label} ({lic}), in {', '.join(labels[n] for n in names)}")
     w("")
     w("The Apache-2.0 dependencies (OpenSSL / opencore-amr / vo-amrwbenc / liblc3 / AndroidX / Kotlin)")
     w("can be distributed together with GPL-3.0 code (they are incompatible with GPL-2.0, hence")
@@ -231,6 +286,16 @@ def main():
         if refs:
             w("For the license text, see the appendix " + ", ".join(f'"{r}"' for r in refs) + ".")
             w("")
+        w("")
+
+    w(RULE)
+    w("* Code of other projects inside these libraries")
+    w(RULE)
+    w("")
+    for names, label, lic, spec in BUNDLED:
+        w(f"{label} — {lic} (in {', '.join(labels[n] for n in names)})")
+        w(SUB)
+        w(bundled_text(names[0], spec) if spec else 'For the license text, see the appendix "LGPL-2.1".\n')
         w("")
 
     w(RULE)

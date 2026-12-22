@@ -5,10 +5,13 @@
 #
 # Usage (normally run through docker-build.sh):
 #   ./build.sh [--abi arm64-v8a|x86_64|all] [--flavor lgpl|gpl] [--clean] [--clean-deps] [--no-deps]
+#              [--allow-missing]
 #
-#   --clean       rebuild FFmpeg
-#   --clean-deps  rebuild the external libraries too
-#   --no-deps     build FFmpeg only, without external libraries
+# What changed (versions, recipes, patches, options, NDK, API level) is rebuilt automatically.
+#   --clean          rebuild FFmpeg anyway
+#   --clean-deps     rebuild the external libraries too
+#   --allow-missing  go on without the external libraries that fail to build (only for trying out recipes)
+#   --no-deps        build FFmpeg only, without external libraries
 #
 # Requires: Android NDK, make, pkg-config, curl, cmake, ninja, meson, nasm, autotools (see the Dockerfile)
 set -euo pipefail
@@ -25,6 +28,7 @@ FLAVOR="gpl"
 CLEAN=0
 CLEAN_DEPS=0
 WITH_DEPS=1
+ALLOW_MISSING=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --abi) shift; [[ "$1" == all ]] || ABIS="$1" ;;
@@ -32,7 +36,8 @@ while [[ $# -gt 0 ]]; do
     --clean) CLEAN=1 ;;
     --clean-deps) CLEAN=1; CLEAN_DEPS=1 ;;
     --no-deps) WITH_DEPS=0 ;;
-    -h|--help) sed -n 2,14p "$0"; exit 0 ;;
+    --allow-missing) ALLOW_MISSING=1 ;;
+    -h|--help) sed -n 2,17p "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -41,6 +46,9 @@ done
 
 NDK="${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/$NDK_VERSION}"
 [[ -d "$NDK" ]] || { echo "NDK not found: $NDK" >&2; exit 1; }
+# The version ends up in BUILDINFO and in the notices, so it has to be the real one
+NDK_FOUND="$(sed -n 's/^Pkg.Revision *= *//p' "$NDK/source.properties")"
+[[ "$NDK_FOUND" == "$NDK_VERSION" ]] || { echo "NDK $NDK_VERSION is required, but $NDK is $NDK_FOUND" >&2; exit 1; }
 TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 JOBS="${JOBS:-$(nproc)}"
 
@@ -104,7 +112,11 @@ build_abi() {
 
   local build="$CACHE/build/$FLAVOR/$abi"
   local out="$OUT_ROOT/$abi"
-  [[ $CLEAN == 1 ]] && rm -rf "$build"
+  # make goes by timestamps, and freshly extracted sources are older than the objects of the last build
+  local key
+  key="$(printf '%s\n' "$FFMPEG_SHA256" "$(cat "$SRC_DIR/.mff-patches")" "$NDK_VERSION" "$ANDROID_API" "$FLAVOR" \
+    "${extra_conf[*]}" "${DEPS_KEY:-}" "$(declare -f build_abi)" | sha256sum | cut -d' ' -f1)"
+  if [[ $CLEAN == 1 || "$(cat "$build/.mff-key" 2>/dev/null)" != "$key" ]]; then rm -rf "$build"; fi
   mkdir -p "$build" "$out" "$deps_prefix/lib/pkgconfig"
 
   # Keep absolute paths of the build environment out of the binaries (configuration string, __FILE__):
@@ -152,6 +164,7 @@ WRAP
   make -C "$build" install DESTDIR="$build/dest" > /dev/null
   mv "$build/dest/usr/local" "$build/install" && rm -rf "$build/dest"
 
+  echo "$key" > "$build/.mff-key"
   log "[$abi/$FLAVOR] package"
   package "$abi" "$build" "$out" "$deps_prefix"
 }
@@ -196,6 +209,8 @@ package() {
     echo "ndk=$NDK_VERSION"
     echo "api=$ANDROID_API"
     echo "deps=${DEPS_ENABLED[*]:-}"
+    local d
+    for d in "${DEPS_ENABLED[@]:-}"; do [[ -z "$d" ]] || echo "$d=$(dep_source "$d")"; done
   } > "$out/BUILDINFO"
   log "[$abi/$FLAVOR] done -> $out"
   log "  link: $(cat "$out/link-libs.txt")"

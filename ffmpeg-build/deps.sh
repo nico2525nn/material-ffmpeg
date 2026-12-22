@@ -43,16 +43,22 @@ PC
   done
 }
 
+# Prints "url sha256" of a library. $1 = name
+dep_source() {
+  local entry
+  for entry in "${DEPS_SOURCES[@]}"; do
+    [[ "${entry%% *}" == "$1" ]] && { echo "${entry#* }" | tr -s ' '; return; }
+  done
+  echo "unknown dep: $1" >&2
+  return 1
+}
+
 # Extracts the source and sets DEP_SRC to its directory (always extracts fresh)
 # $1 = name
 dep_unpack() {
-  local name="$1" entry url sha tarball
-  for entry in "${DEPS_SOURCES[@]}"; do
-    read -r n url sha <<< "$entry"
-    [[ "$n" == "$name" ]] && break
-    url=""
-  done
-  [[ -n "$url" ]] || { echo "unknown dep: $name" >&2; exit 1; }
+  local name="$1" source url sha tarball
+  source="$(dep_source "$name")"
+  read -r url sha <<< "$source"
   tarball="$CACHE/src/$name-$(basename "$url")"
   [[ -s "$tarball" ]] || curl -sSfL --retry 3 -o "$tarball" "$url"
   echo "$sha  $tarball" | sha256sum -c --quiet
@@ -540,17 +546,23 @@ deps_select() {
   done
 }
 
-# $1 = abi. Skips what is already built (has a stamp).
-# Failures go into DEPS_FAILED and are skipped (FFmpeg is built without them); the list is printed at the end
+# $1 = abi. Skips what is up to date. The stamp of a library is a hash of its source, its recipe, the shared build
+# functions, the toolchain, and the stamp before it: later libraries may contain or have been configured for earlier ones.
+# All failures are collected before giving up. Sets DEPS_KEY, which identifies the whole set.
 deps_build_all() {
   deps_env "$1"
   DEPS_FAILED=()
+  DEPS_KEY="$(printf '%s\n' "$NDK_VERSION" "$ANDROID_API" "$1" \
+    "$(declare -f deps_env dep_unpack dep_cmake dep_cmake_install dep_meson_install dep_autotools_install deps_sanitize_pc)" \
+    | sha256sum | cut -d' ' -f1)"
   local d ok=()
   for d in "${DEPS_ENABLED[@]}"; do
     local stamp="$PREFIX/.stamp-$d"
-    if [[ -f "$stamp" ]]; then ok+=("$d"); continue; fi
+    DEPS_KEY="$(printf '%s\n' "$DEPS_KEY" "$(dep_source "$d")" "$(declare -f "build_$d")" | sha256sum | cut -d' ' -f1)"
+    if [[ "$(cat "$stamp" 2>/dev/null)" == "$DEPS_KEY" ]]; then ok+=("$d"); continue; fi
     log "[$1] dep: $d"
     local logf="$DEP_BUILD_ROOT/$d.log"
+    rm -f "$stamp"
     # set -e has no effect inside an if condition (failures in the middle are missed), so take the exit code separately
     # (catching it with || is the same, so run it plainly outside set +e)
     local rc
@@ -560,7 +572,7 @@ deps_build_all() {
     set -e
     if [[ $rc -eq 0 ]]; then
       deps_sanitize_pc
-      touch "$stamp"
+      echo "$DEPS_KEY" > "$stamp"
       ok+=("$d")
     else
       echo "  !! dep build failed: $d (log: $logf)" >&2
@@ -569,5 +581,8 @@ deps_build_all() {
     fi
   done
   DEPS_ENABLED=("${ok[@]}")
-  if [[ ${#DEPS_FAILED[@]} -gt 0 ]]; then log "[$1] failed deps (skipped): ${DEPS_FAILED[*]}"; fi
+  if [[ ${#DEPS_FAILED[@]} -gt 0 ]]; then
+    log "[$1] failed deps: ${DEPS_FAILED[*]}"
+    [[ $ALLOW_MISSING == 1 ]] || exit 1
+  fi
 }
