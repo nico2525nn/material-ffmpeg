@@ -17,7 +17,7 @@ It is a command builder for advanced users: assemble ffmpeg commands with a GUI,
   - Set each encoder's **AVOptions** (`ffmpeg -h encoder=name`) through a form
   - Copy the generated command, or edit it and run it
 - **Command screen**: run any `ffmpeg` / `ffprobe` command and see the full log (`{in}` = the chosen input, `{out.ext}` = an output)
-- Progress, speed, time left and cancel. Jobs run as a foreground service
+- Progress, speed, time left and cancel. Jobs go on in the background
 - Outputs are saved to MediaStore (`Movies/MaterialFFmpeg`, `Music/MaterialFFmpeg`; `Download/MaterialFFmpeg` for the command screen) and can be shared or played when done
 - Accepts input through "Share" and "Open" from other apps
 - 16 KB page size support (NDK r30)
@@ -30,7 +30,7 @@ What a device claims about its MediaCodec HW encoders and what actually works fr
 1. Reads the HW encoders (H.264 / HEVC / AV1 / VP9) from `MediaCodecList` with their claimed rate controls and sizes (software implementations are excluded)
 2. When opened, **checks each untested combination (implementation × rate control) by actually encoding one second**. While this runs, the video section shows "Testing HW encoders…"
 3. Saves the results and tests again after an OS update (drivers may change) or an app update (FFmpeg may change)
-4. Offers only combinations that work at the input resolution and have not failed the test
+4. Offers only combinations that work at the output resolution and have not failed the test
 5. If a HW encoder still fails or stops responding during a job, offers to run it again with the SW encoder
 
 ## Supported devices
@@ -70,14 +70,14 @@ ffmpeg-build/docker-build.sh       # FFmpeg and external libraries → native/pr
 ### Tests
 
 ```sh
-./gradlew :core:preset:test :core:command:test             # unit tests (JVM)
+./gradlew :core:preset:test :core:command:test             # unit tests (JVM); uses ffmpeg from the PATH if there is one
 ./gradlew :core:engine:connectedDebugAndroidTest           # engine (device / emulator, headless)
-./gradlew :app:connectedDebugAndroidTest                   # HW self-test and encoder list (same)
+./gradlew :app:connectedDebugAndroidTest                   # jobs, all encoders, HW self-test (same)
 ```
 
 ## Translations
 
-UI strings live in `app/src/main/res/values/strings.xml` (English, the default) and `values-ja/strings.xml` (Japanese); the engine's notification strings are in `core/engine/src/main/res`. To add a language, add a `values-<lang>` directory with the same keys.
+UI strings live in `app/src/main/res/values/strings.xml` (English, the default) and `values-ja/strings.xml` (Japanese). To add a language, add a `values-<lang>` directory with the same keys.
 
 ## Documentation
 

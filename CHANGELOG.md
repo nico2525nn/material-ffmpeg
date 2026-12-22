@@ -2,6 +2,41 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-23
+
+### Fixed
+
+- **Typing a time such as 1:30 set a different one** (63 seconds), without any sign of it
+- Jobs could be lost in the background: Android was free to close the app while FFmpeg went on, and nobody saved the output. The whole job is protected now, and what an interrupted one leaves behind is cleaned up
+- After the app was swiped away and opened again, a running job was not shown and could not be cancelled
+- HW jobs were ended just before they were done when finishing a large MP4 took longer than 15 seconds
+- "10-bit" with HW encoders gave 8-bit video labeled as 10-bit. FFmpeg cannot pass 10-bit frames to them, so the switch is gone; the SW encoders (x265, SVT-AV1, VP9) do 10-bit
+- Choices that always failed:
+  - copying to MKV with picture subtitles or a timecode track
+  - videos with an odd width or height
+  - several audio tracks to MP3, FLAC or WAV
+  - SVT-AV1 with CBR
+  - some audio bitrates, channels and sample rates, and 5.1 audio to Opus
+  - encoders marked experimental
+- Subtitles were dropped without a word. They are kept where the container can hold them, and the app says when it cannot
+- iPhone videos with a spatial audio track failed with the default settings
+- Command screen: input names with spaces or quotes broke `{out.ext}`, and only the playlist of HLS and DASH outputs was saved
+- HDR and wide-gamut colors: wrong tags with HW encoders, and failures when the source was only partly tagged
+- Times were written with the digits of the device language, which FFmpeg does not understand
+- "Retry with SW encoder" lost the settings and showed up for full storage as well
+- The app waited forever when the engine could not start or a file did not answer
+- An input that was closed while being read came back
+- The keyboard covered the fields at the bottom
+
+### Changed
+
+- When Android's limit of 6 hours a day in the background ends a job, the part finished until then is saved
+- The app restores the input, the settings and the command after Android closed it
+- The permission for the progress notification is asked for when a job starts
+- Screen readers read the names of fields and switches
+- Only files can be opened from other apps, not links
+- The licenses include the code of other projects inside the libraries
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed
@@ -76,6 +111,7 @@ First release.
 - Long encodes may be stopped by the Android 15+ foreground service limit (6 hours per 24 hours)
 - 32-bit devices (`armeabi-v7a` / `x86`) are not supported
 
+[0.2.2]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.2
 [0.2.1]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.1
 [0.2.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.0
 [0.1.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.1.0

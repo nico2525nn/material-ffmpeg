@@ -91,12 +91,9 @@ internal object NativeEnvironment {
         return bundle
     }
 
-    /** Directory for fonts added by the user (searched by fontconfig) */
-    fun userFontDir(context: Context) = File(context.filesDir, "fonts").apply { mkdirs() }
-
     private fun writeFontsConf(context: Context): File {
         val cacheDir = File(context.cacheDir, "fontconfig").apply { mkdirs() }
-        val dirs = (FONT_DIRS.filter { File(it).isDirectory } + userFontDir(context).absolutePath)
+        val dirs = FONT_DIRS.filter { File(it).isDirectory }
             .joinToString("\n") { "  <dir>${escape(it)}</dir>" }
         val conf = """
             |<?xml version="1.0"?>
