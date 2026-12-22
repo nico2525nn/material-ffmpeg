@@ -1,0 +1,46 @@
+--- a/libavcodec/mediacodecenc.c
++++ b/libavcodec/mediacodecenc.c
+@@ -75,6 +75,8 @@
+     uint8_t *extradata;
+     int extradata_size;
+     int eof_sent;
++    /* EOS came on a buffer that also carried data: return EOF on the next receive */
++    int eos_received;
+ 
+     AVFrame *frame;
+     AVBSFContext *bsf;
+@@ -675,6 +677,9 @@
+     int ret;
+     int extradata_size = 0;
+ 
++    if (s->eos_received)
++        return AVERROR_EOF;
++
+     ret = mediacodec_get_output_index(avctx, &index, &out_info);
+     if (ret < 0)
+         return ret;
+@@ -695,8 +700,14 @@
+     if (index < 0)
+         return AVERROR_EXTERNAL;
+ 
+-    if (out_info.flags & ff_AMediaCodec_getBufferFlagEndOfStream(codec))
+-        return AVERROR_EOF;
++    if (out_info.flags & ff_AMediaCodec_getBufferFlagEndOfStream(codec)) {
++        if (out_info.size <= 0)
++            return AVERROR_EOF;
++        /* The last frame and EOS can share a buffer (seen now and then with
++         * c2.qti.avc.encoder). Its data must not be dropped. */
++        av_log(avctx, AV_LOG_DEBUG, "EOS on a buffer with %d bytes of data\n", out_info.size);
++        s->eos_received = 1;
++    }
+ 
+     out_buf = ff_AMediaCodec_getOutputBuffer(codec, index, &out_size);
+     if (!out_buf) {
+@@ -980,6 +991,7 @@
+ bailout:
+     if (s->eof_sent) {
+         s->eof_sent = 0;
++        s->eos_received = 0;
+         ff_AMediaCodec_flush(s->codec);
+     }
+     av_bsf_flush(s->bsf);

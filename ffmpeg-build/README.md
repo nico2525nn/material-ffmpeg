@@ -67,6 +67,7 @@ Applied in order to the freshly extracted source. Changing a patch re-extracts t
 | Patch | Why |
 |---|---|
 | `0001-binder-skip-threadpool-init-inside-jvm.patch` | ffmpeg's `main` initializes the Binder thread pool for MediaCodec, but inside the app (JVM) ART has already started it, and resizing it aborts on Android 17 (`Binder threadpool cannot be shrunk after starting`). Skipped when a JVM is registered |
+| `0002-mediacodecenc-keep-data-of-eos-buffer.patch` | A MediaCodec encoder may put the last frame and the end-of-stream flag on the same buffer (seen now and then with `c2.qti.avc.encoder`, CBR). FFmpeg returned EOF and dropped the data: opening the encoder failed with `EINVAL` when it hit the dummy frame used to create the MP4/MKV header, and the last frame would be lost at the end of an encode. The data is now returned first, EOF next |
 
 ## Runtime settings (NativeEnvironment in `core/engine`)
 
