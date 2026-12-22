@@ -5,7 +5,7 @@ object LocalNetwork {
 
     // FFmpeg takes http:host as well as http://host, and the colon is escaped inside filters and tee
     private val URL = Regex(
-        """(?<![a-z0-9])(?:https?|httpproxy|icecast|ftp|gophers?|mms[ht]|rtmp(?:t?[es])?|rtmpt|rtsps?|rtp|srtp|sctp|srt|tcp|tls|dtls|udp|udplite)""" +
+        """(?<![a-z0-9])(?:https?|httpproxy|icecast|ftp|gophers?|mms[ht]|rtmp(?:t?[es])?|rtmpt|rtsps?|rtp|srtp|sctp|srt|tcp|tls|dtls|udp|udplite|satip|sap)""" +
             """\\*:(//)?([^/?#|,;'"\s]*)""",
         RegexOption.IGNORE_CASE,
     )

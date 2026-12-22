@@ -12,7 +12,7 @@ class LocalNetworkTest {
         "http://[fe80::1%wlan0]:8080/", "http://[fd00::1]/", "udp://[ff02::1]:1234", "crypto+http://192.168.0.2/x.m3u8",
         "[f=mpegts]udp://10.0.0.5:1234|[f=mp4]/sdcard/out.mp4", "http://169.254.1.1/", "http://100.100.1.1/",
         "http://fritz.box/a.ts", "http://nas.fritz.box/", "http:192.168.0.1/x", "udp:10.0.0.1:1234", "http://[::ffff:192.168.1.1]/",
-        "movie=http\\://192.168.0.5\\:8080/logo.png[l];[0:v][l]overlay", "rtmp://10.0.0.2/live/key",
+        "movie=http\\://192.168.0.5\\:8080/logo.png[l];[0:v][l]overlay", "rtmp://10.0.0.2/live/key", "satip://192.168.1.5/?src=1", "sap://",
     ).forEach { assertEquals(it, true, LocalNetwork.isUsed(listOf("-i", it))) }
 
     @Test
