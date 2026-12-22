@@ -12,7 +12,7 @@ object Compatibility {
         Container.MP4 -> codec in setOf("h264", "hevc", "av1", "mpeg4", "vp9")
         Container.MOV -> codec in setOf("h264", "hevc", "mpeg4", "prores", "mjpeg")
         Container.WEBM -> codec in setOf("vp8", "vp9", "av1")
-        Container.MKV -> codec.isNotEmpty()
+        Container.MKV -> codec in MatroskaCodecs.video
         else -> false
     }
 
@@ -26,7 +26,7 @@ object Compatibility {
         Container.MP4 -> codec in setOf("aac", "mp3", "alac", "ac3", "eac3", "opus", "flac")
         Container.MOV -> codec in setOf("aac", "mp3", "alac", "ac3", "adpcm_ima_qt") || codec in MOV_PCM
         Container.WEBM -> codec in setOf("opus", "vorbis")
-        Container.MKV -> codec in MKV_AUDIO || codec in WAV_PCM
+        Container.MKV -> codec in MatroskaCodecs.audio
         Container.M4A -> codec in setOf("aac", "alac")
         Container.MP3 -> codec == "mp3"
         Container.OPUS -> codec == "opus"
@@ -41,19 +41,6 @@ object Compatibility {
     private val MOV_PCM = setOf(
         "pcm_u8", "pcm_s8", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be",
         "pcm_f32le", "pcm_f32be", "pcm_f64le", "pcm_f64be", "pcm_alaw", "pcm_mulaw",
-    )
-
-    /**
-     * What FFmpeg's Matroska muxer has a tag for: its own (matroska.c), or else the one of WAV (riff.c).
-     * Without adpcm_swf, which it refuses, and dfpwm, which it writes as a broken file.
-     */
-    private val MKV_AUDIO = setOf(
-        "aac", "ac3", "alac", "atrac1", "atrac3", "cook", "dts", "eac3", "flac", "mlp", "mp1", "mp2", "mp3", "opus",
-        "pcm_s16be", "pcm_s24be", "pcm_s32be", "qdm2", "qdmc", "ra_144", "ra_288", "sipr", "truehd", "tta", "vorbis", "wavpack",
-        "aac_latm", "acelp.kelvin", "adpcm_ct", "adpcm_g722", "adpcm_g726", "adpcm_ima_dk3", "adpcm_ima_dk4", "adpcm_ima_oki",
-        "adpcm_ima_wav", "adpcm_ima_xbox", "adpcm_ms", "adpcm_sanyo", "adpcm_yamaha", "amr_nb", "amr_wb",
-        "dvaudio", "g723_1", "g728", "g729", "gsm_ms", "iac", "imc", "metasound", "msnsiren", "on2avc", "speex", "truespeech",
-        "wmalossless", "wmapro", "wmav1", "wmav2", "wmavoice", "xan_dpcm", "xma1", "xma2",
     )
 
     /**

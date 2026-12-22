@@ -276,8 +276,12 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     }
 
     fun runCommand() {
-        val input = _input.value
-        jobs.runCommand(command.value, input?.file, input?.info)
+        viewModelScope.launch {
+            // Right after Android recreated the process (behind the permission dialog), the input may not be back yet
+            if (_input.value == null) opening?.join()
+            val input = _input.value
+            jobs.runCommand(command.value, input?.file, input?.info)
+        }
     }
 
     fun cancel() = jobs.cancel()

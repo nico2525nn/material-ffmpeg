@@ -58,9 +58,31 @@ class CompatibilityTest {
                 "${track.codec} in $c: fits=$fits".takeIf { fits != Compatibility.canCopyAudio(track, c) }
             }
         }.toList()
-        println("${wrong.size} of ${wrong.size} combinations of copied audio")
+        println("${wrong.size} audio encoders tried")
         assertTrue("no audio encoders", wrong.size > 20)
         assertEquals(emptyList<String>(), wrong.flatten())
+    }
+
+    /** The same for the video of pictures and of old formats, which are the ones that do not all fit into MKV */
+    @Test
+    fun videoCopyToMkvIsOfferedWhereItFits() {
+        val wrong = listOf(
+            "png" to "", "jpg" to "", "bmp" to "", "tiff" to "", "ppm" to "", "webp" to "", "gif" to "", "mov" to "qtrle", "mov" to "rpza",
+            "mov" to "prores", "mov" to "dnxhd -s 1920x1080 -b:v 120M -pix_fmt yuv422p", "rm" to "rv20 -s 352x288", "asf" to "wmv2",
+            "flv" to "flv", "flv" to "flashsv2", "avi" to "huffyuv", "mpg" to "mpeg1video",
+        ).withIndex().toList().parallelStream().map { (i, case) ->
+            val (ext, codec) = case
+            val source = File(dir, "video-$i.$ext")
+            val encode = if (codec.isEmpty()) emptyList() else listOf("-c:v") + codec.split(" ")
+            val (rc, log) = exec(listOf("ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25", "-frames:v", "1") + encode + source.path)
+            check(rc == 0) { "$ext $codec: $log" }
+            val name = probe(source).video!!.codec
+            val out = File("${source.path}.mkv")
+            val fits = exec(listOf("ffmpeg", "-v", "error", "-nostdin", "-y", "-i", source.path, "-c", "copy", out.path)).first == 0 &&
+                exec(listOf("ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", out.path, "-f", "null", "-")).first == 0
+            "$name: fits=$fits".takeIf { fits != Compatibility.canCopyVideo(name, Container.MKV) }
+        }.toList().filterNotNull()
+        assertEquals(emptyList<String>(), wrong)
     }
 
     @Test

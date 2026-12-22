@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - SVT-AV1 with CBR
   - some audio bitrates, channels and sample rates, and 5.1 audio to Opus
   - encoders marked experimental
+  - copying to MKV what it cannot hold (BMP, WebP, RealVideo and others)
 - Copying most PCM formats to MOV and WAV was refused although it works
 - Subtitles were dropped without a word. They are kept where the container can hold them. The app says when subtitles, tracks or covers are left out
 - iPhone videos with a spatial audio track failed with the default settings

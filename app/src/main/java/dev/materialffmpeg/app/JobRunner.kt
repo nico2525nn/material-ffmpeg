@@ -180,11 +180,13 @@ class JobRunner(
         val program = template.program ?: "ffmpeg"
         val tool = if (program == "ffprobe") Tool.FFPROBE else Tool.FFMPEG
         val started = SystemClock.elapsedRealtime()
+        val blocked = LocalNetworkPermission.isMissingFor(context, args)
+        // Said in advance as well: waiting for a connection that is blocked does not fail
+        if (blocked) _log.update { it + context.getString(R.string.error_local_network) }
         // ffprobe reports no progress
         val result = execute(JobKind.COMMAND, program, false, tool, args, expectedUs = if (tool == Tool.FFMPEG) info?.durationUs ?: 0 else 0)
         if (cancelRequested) return@launchJob JobState.Idle
         if (!result.succeeded && !result.partial) {
-            val blocked = LocalNetworkPermission.isMissingFor(context, args)
             return@launchJob JobState.Failed(JobKind.COMMAND,
                 if (blocked) context.getString(R.string.error_local_network) + "\n" + result.message else result.message)
         }

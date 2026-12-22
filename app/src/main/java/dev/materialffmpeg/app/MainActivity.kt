@@ -92,8 +92,9 @@ private fun App(vm: MainViewModel) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     }
     val askNotifications = { if (notificationsMissing()) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
-    // This one has to be answered first. When it is denied, the command runs anyway and its failure says why
-    val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.runCommand() }
+    // This one has to be answered first. When it is denied, the command runs anyway and says why it may fail.
+    // An empty result is no answer: Android returns it for a second request while the first one is open
+    val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (it.isNotEmpty()) vm.runCommand() }
     val runCommand = {
         if (LocalNetworkPermission.isMissingFor(context, vm.commandArguments())) {
             localNetwork.launch(listOfNotNull(LocalNetworkPermission.NAME, Manifest.permission.POST_NOTIFICATIONS.takeIf { notificationsMissing() }).toTypedArray())
