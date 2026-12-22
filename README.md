@@ -70,7 +70,7 @@ ffmpeg-build/docker-build.sh       # FFmpeg and external libraries → native/pr
 ### Tests
 
 ```sh
-./gradlew :core:preset:test :core:command:test             # unit tests (JVM); uses ffmpeg from the PATH if there is one
+./gradlew :core:preset:test :core:command:test :app:testDebugUnitTest  # unit tests (JVM); uses ffmpeg from the PATH if there is one
 ./gradlew :core:engine:connectedDebugAndroidTest           # engine (device / emulator, headless)
 ./gradlew :app:connectedDebugAndroidTest                   # jobs, all encoders, HW self-test (same)
 ```

@@ -33,6 +33,36 @@ class CompatibilityTest {
         inputs.keys.flatMap { i -> Container.entries.map { Case(i, OutputSettings(it, VideoSettings.Copy, AudioSettings.Copy)) } },
     )
 
+    /** The other direction: what fits must not be refused. Tried with every audio codec this ffmpeg can encode */
+    @Test
+    fun audioCopyIsOfferedWhereItFits() {
+        val names = exec(listOf("ffmpeg", "-hide_banner", "-encoders")).second.lines()
+            .mapNotNull { Regex("""^ A\S{5} (\w+) """).find(it)?.groupValues?.get(1) } - "eac3" // NUT calls it ac3
+        val wrong = names.parallelStream().map { encoder ->
+            // Some only take the format of phone calls
+            val source = listOf("48000" to "2", "44100" to "1", "16000" to "1", "8000" to "1").firstNotNullOfOrNull { (rate, channels) ->
+                File(dir, "copy-$encoder-$rate.nut").takeIf { f ->
+                    exec(listOf("ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=d=0.2", "-ar", rate, "-ac", channels,
+                        "-c:a", encoder, "-strict", "-2", f.path)).first == 0 &&
+                        exec(listOf("ffprobe", "-v", "error", f.path)).first == 0 // NUT does not hold all of them
+                }
+            }
+            val track = source?.let(::probe)?.audio?.singleOrNull() ?: return@map emptyList()
+            // MP4, MOV and WAV take more than what is worth offering, except for PCM
+            val containers = if (track.codec.startsWith("pcm_")) listOf(Container.MKV, Container.MOV, Container.WAV) else listOf(Container.MKV)
+            containers.mapNotNull { c ->
+                val out = File("${source.path}.${c.ext}")
+                // MOV writes some codecs it has no tag for, and then they are read as something else
+                val fits = exec(listOf("ffmpeg", "-v", "error", "-nostdin", "-y", "-i", source.path, "-c", "copy", out.path)).first == 0 &&
+                    probe(out).audio.singleOrNull()?.codec == track.codec
+                "${track.codec} in $c: fits=$fits".takeIf { fits != Compatibility.canCopyAudio(track, c) }
+            }
+        }.toList()
+        println("${wrong.size} of ${wrong.size} combinations of copied audio")
+        assertTrue("no audio encoders", wrong.size > 20)
+        assertEquals(emptyList<String>(), wrong.flatten())
+    }
+
     @Test
     fun videoEncodersRun() = check(
         inputs.filter { it.value.hasVideo }.flatMap { (i, info) ->
@@ -138,7 +168,7 @@ class CompatibilityTest {
             return p.exitValue() to text
         }
 
-        fun probe(f: File) = MediaInfo.parse(exec(listOf("ffprobe") + MediaInfo.PROBE_ARGS + f.path).second)
+        fun probe(f: File) = MediaInfo.parse(exec(listOf("ffprobe") + MediaInfo.PROBE_ARGS + listOf("-v", "quiet", f.path)).second)
 
         fun available(tool: String) = try { exec(listOf(tool, "-version")).first == 0 } catch (_: java.io.IOException) { false }
 

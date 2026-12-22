@@ -189,16 +189,18 @@ class JobRunner(
         val size = workDir.walk().filter { it.isFile }.sumOf { it.length() }
         val saved = saveToDownloads(outputs, base) ?: return@launchJob JobState.Idle
         if (result.partial) return@launchJob JobState.Failed(JobKind.COMMAND, result.message)
-        JobState.Done(JobKind.COMMAND, saved, outputs.map(::mimeType).distinct().singleOrNull() ?: "*/*", input?.size ?: 0, size,
-            SystemClock.elapsedRealtime() - started, program, isSet = saved.size > outputs.size)
+        JobState.Done(JobKind.COMMAND, saved.uris, outputs.map(::mimeType).distinct().singleOrNull() ?: "*/*", input?.size ?: 0, size,
+            SystemClock.elapsedRealtime() - started, program, isSet = saved.isSet)
     }
+
+    private class Saved(val uris: List<Uri>, val isSet: Boolean)
 
     /**
      * Copies what is in the work directory to Downloads; the placeholders of the command come first in the result.
      * Files written next to them (the segments of HLS and DASH, thumbnails) refer to each other by name, so such a set
      * gets a folder of its own. Null when cancelled; nothing is left then.
      */
-    private fun saveToDownloads(outputs: List<File>, base: String): List<Uri>? {
+    private fun saveToDownloads(outputs: List<File>, base: String): Saved? {
         val files = workDir.walk().filter { it.isFile && it.length() > 0 }.sortedBy { outputs.indexOf(it).let { i -> if (i < 0) Int.MAX_VALUE else i } }.toList()
         val folder = if (files.all { it in outputs }) null
         else base + "_" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
@@ -216,7 +218,7 @@ class JobRunner(
                 return null
             }
         }
-        return saved
+        return Saved(saved, isSet = folder != null)
     }
 
     private fun mimeType(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase(Locale.ROOT)) ?: "application/octet-stream"
@@ -304,7 +306,7 @@ class JobRunner(
                     // so those get longer than the middle of the encode
                     val nearEnd = expectedUs > 0 && outTimeUs >= expectedUs - maxOf(2_000_000, expectedUs / 50)
                     when {
-                        finalizing -> Unit
+                        finalizing || timedOut -> Unit // after the time limit, the grace period is what ends it
                         hardware && e.idleMs >= (if (!framesSeen) HW_START_STALL_MS else if (nearEnd) HW_END_STALL_MS else HW_STALL_MS) -> {
                             hwStalled = true
                             run.cancel(graceMs = 0)
