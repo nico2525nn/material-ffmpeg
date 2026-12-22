@@ -33,7 +33,7 @@ class MediaStoreOutput(private val context: Context) {
 
     fun publish(uri: Uri) {
         val rows = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-        if (rows == 0) throw IOException("cannot publish $uri")
+        if (rows <= 0) throw IOException("cannot publish $uri")
     }
 
     /**

@@ -246,7 +246,13 @@ class JobRunner(
     private inline fun <T> discardOnError(uri: Uri, name: String, block: () -> T): T = try {
         block()
     } catch (e: Exception) {
-        if (store.delete(uri)) throw e
+        val deleted = try {
+            store.delete(uri)
+        } catch (d: Exception) {
+            e.addSuppressed(d) // the original failure stays the one to report
+            false
+        }
+        if (deleted) throw e
         throw IOException((e.message ?: e.toString()) + "\n" + context.getString(R.string.error_partial_left, name), e)
     }
 
