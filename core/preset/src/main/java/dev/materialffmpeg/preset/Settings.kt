@@ -1,6 +1,9 @@
 package dev.materialffmpeg.preset
 
+import kotlinx.serialization.Serializable
+
 /** Output settings. The GUI edits these and [CommandBuilder] turns them into ffmpeg arguments */
+@Serializable
 data class OutputSettings(
     val container: Container,
     val video: VideoSettings,
@@ -57,7 +60,11 @@ enum class VideoEncoder(
     LIBVPX_VP9("libvpx-vp9", VideoCodec.VP9, false, (0..8).map { it.toString() }, "6", 0..63, 32);
 
     val rateModes: List<RateMode>
-        get() = if (hardware) listOf(RateMode.VBR, RateMode.CBR, RateMode.CQ) else listOf(RateMode.CRF, RateMode.VBR, RateMode.CBR)
+        get() = when {
+            hardware -> listOf(RateMode.VBR, RateMode.CBR, RateMode.CQ)
+            this == LIBSVTAV1 -> listOf(RateMode.CRF, RateMode.VBR) // CBR needs a low-delay structure and has no cap
+            else -> listOf(RateMode.CRF, RateMode.VBR, RateMode.CBR)
+        }
 
     /** Whether 10-bit output may be supported (for HW it depends on the device; ask HardwareEncoders) */
     val supports10Bit get() = codec != VideoCodec.H264
@@ -69,9 +76,11 @@ enum class VideoEncoder(
 
 private val X26X_PRESETS = listOf("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower")
 
+@Serializable
 sealed interface VideoSettings {
-    data object Copy : VideoSettings
-    data object Disabled : VideoSettings
+    @Serializable data object Copy : VideoSettings
+    @Serializable data object Disabled : VideoSettings
+    @Serializable
     data class Encode(
         val encoder: VideoEncoder,
         val mode: RateMode,
@@ -88,8 +97,11 @@ sealed interface VideoSettings {
     ) : VideoSettings
 
     /** Any encoder (everything in ffmpeg -encoders). Only generic settings and AVOptions */
+    @Serializable
     data class Custom(
         val encoder: String,
+        /** Marked X in -encoders: refuses to open without -strict experimental */
+        val experimental: Boolean = false,
         val bitrateKbps: Int? = null,
         /** -q:v */
         val quality: Int? = null,
@@ -109,9 +121,11 @@ enum class AudioEncoder(val ffName: String, val label: String, val lossless: Boo
     PCM("pcm_s16le", "PCM", true, 0),
 }
 
+@Serializable
 sealed interface AudioSettings {
-    data object Copy : AudioSettings
-    data object Disabled : AudioSettings
+    @Serializable data object Copy : AudioSettings
+    @Serializable data object Disabled : AudioSettings
+    @Serializable
     data class Encode(
         val encoder: AudioEncoder,
         val bitrateKbps: Int,
@@ -120,8 +134,10 @@ sealed interface AudioSettings {
     ) : AudioSettings
 
     /** Any audio encoder */
+    @Serializable
     data class Custom(
         val encoder: String,
+        val experimental: Boolean = false,
         val bitrateKbps: Int? = null,
         val channels: Int? = null,
         val sampleRate: Int? = null,
@@ -146,5 +162,5 @@ data class HwEncoder(
 
 /** Returns a matching HW encoder, or null (implemented in the app from MediaCodecList) */
 fun interface HardwareEncoders {
-    fun find(codec: VideoCodec, width: Int, height: Int, fps: Double, mode: RateMode?, tenBit: Boolean): HwEncoder?
+    fun find(codec: VideoCodec, width: Int, height: Int, mode: RateMode?, tenBit: Boolean): HwEncoder?
 }

@@ -21,7 +21,7 @@ class CommandBuilderTest {
             "format":{"format_name":"$format","duration":"60.5","size":"80000000","bit_rate":"10500000"}}""")
     }
 
-    private val qti = CommandBuilder { codec, _, _, _, mode, tenBit ->
+    private val qti = CommandBuilder { codec, _, _, mode, tenBit ->
         when {
             codec != VideoCodec.HEVC || mode == RateMode.CQ -> null
             else -> HwEncoder("c2.qti.hevc.encoder", codec, setOf(RateMode.VBR, RateMode.CBR), true, 100_000, true)
@@ -34,7 +34,7 @@ class CommandBuilderTest {
         assertEquals(OutputSettings(Container.MP4, VideoSettings.Copy, AudioSettings.Copy), s)
         val r = build(s)
         assertTrue(r.problems.isEmpty())
-        assertEquals(listOf("-y", "-i", "IN", "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", "-c:a", "copy",
+        assertEquals(listOf("-y", "-i", "IN", "-map", "0:V:0", "-map", "0:a", "-c:v", "copy", "-c:a", "copy",
             "-movflags", "+faststart", "-f", "mp4", "OUT"), r.args)
     }
 
@@ -48,7 +48,8 @@ class CommandBuilderTest {
         val r = build(OutputSettings(Container.MP4, e, AudioSettings.Copy))
         assertTrue(r.problems.isEmpty())
         assertTrue(r.args.containsAll(listOf("hevc_mediacodec", "-codec_name", "c2.qti.hevc.encoder", "-operating_rate", "240",
-            "-bitrate_mode", "vbr", "-tag:v", "hvc1", "-colorspace", "bt709")))
+            "-bitrate_mode", "vbr", "-tag:v", "hvc1")))
+        assertTrue(r.args[r.args.indexOf("-vf") + 1].endsWith("setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"))
         assertEquals(e.bitrateKbps, 4354) // 1920*1080*30*0.07
     }
 
@@ -116,8 +117,7 @@ class CommandBuilderTest {
 
     @Test fun mkvFullCopyMapsEverything() {
         val r = build(OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Copy))
-        assertTrue(r.args.containsAll(listOf("-map", "0")))
-        assertFalse(r.args.contains("0:v:0"))
+        assertEquals(listOf("-map", "0:V", "-map", "0:a"), r.args.drop(3).take(4))
     }
 
     @Test fun audioOnlyContainerDropsVideo() {
@@ -204,5 +204,65 @@ libx264 AVOptions:
         assertEquals("-1" to "FLT_MAX", h.options[1].min to h.options[1].max)
         assertEquals(listOf("none", "variance"), h.options[2].constants.map { it.first })
         assertEquals("Select the quality for constant quality mode", h.options[1].help)
+    }
+
+    /** FFmpeg takes the color tags from the frame, so the filter has to set them; HDR keeps its own */
+    @Test
+    fun hwTenBitKeepsHdr() {
+        val info = probe(space = "bt2020nc", trc = "smpte2084")
+        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, info.video!!).copy(tenBit = true)
+        val args = build(OutputSettings(Container.MP4, e, AudioSettings.Copy), info).args
+        val vf = args[args.indexOf("-vf") + 1]
+        assertTrue(vf, vf.endsWith("format=p010le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084"))
+        assertFalse(vf, "tonemap" in vf)
+    }
+
+    @Test
+    fun unusualButValidColorTagsAreKept() {
+        val info = probe(space = "bt2020nc", trc = "bt2020-10")
+        val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!)
+        val args = build(OutputSettings(Container.MP4, e, AudioSettings.Copy), info).args
+        assertEquals("format=yuv420p", args[args.indexOf("-vf") + 1])
+    }
+
+    /** iPhone videos have a second audio track FFmpeg cannot decode */
+    @Test
+    fun undecodableAudioIsLeftOut() {
+        val base = probe()
+        val info = base.copy(audio = listOf(base.audio[0].copy(index = 1), base.audio[0].copy(index = 2, codec = "apple_apac")))
+        val d = CommandBuilder.defaults(info)
+        assertEquals(AudioSettings.Copy, d.audio)
+        val r = build(d, info)
+        assertTrue(r.problems.isEmpty())
+        assertEquals("0:1", r.args[r.args.lastIndexOf("-map") + 1])
+        assertEquals(listOf(Note.AudioDropped(listOf("apple_apac"), undecodable = true)), r.notes)
+    }
+
+    @Test
+    fun timeDoesNotDependOnTheLocale() {
+        val before = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-EG-u-nu-arab"))
+            assertEquals("10.5", CommandBuilder.time(10_500_000))
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
+
+    @Test
+    fun switchingToSoftwareKeepsTheSettings() {
+        val v = probe().video!!
+        val hw = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, v).copy(mode = RateMode.CBR, bitrateKbps = 7000, height = 720, fps = 24.0, tenBit = true)
+        val sw = CommandBuilder.switchEncoder(hw, VideoEncoder.LIBX265, v)
+        assertEquals(listOf(RateMode.CBR, 7000, 720, 24.0, true), listOf(sw.mode, sw.bitrateKbps, sw.height, sw.fps, sw.tenBit))
+        assertEquals("fast", sw.preset)
+    }
+
+    @Test
+    fun settingsSurviveSerialization() {
+        val s = OutputSettings(Container.MKV, VideoSettings.Custom("ffv1", options = mapOf("level" to "3")),
+            AudioSettings.Encode(AudioEncoder.OPUS, 96, 2), startUs = 1, extraArgs = "-metadata title=x")
+        val json = kotlinx.serialization.json.Json
+        assertEquals(s, json.decodeFromString(OutputSettings.serializer(), json.encodeToString(OutputSettings.serializer(), s)))
     }
 }

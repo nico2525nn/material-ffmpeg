@@ -1,5 +1,6 @@
 package dev.materialffmpeg.preset
 
+import java.util.Locale
 import kotlin.math.roundToLong
 
 /**
@@ -14,14 +15,19 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         val output: OutputSpec,
         /** Reasons the command cannot run (empty = runnable) */
         val problems: List<Problem>,
+        /** What is lost although the command runs */
+        val notes: List<Note>,
     )
 
     fun build(s: OutputSettings, info: MediaInfo, input: String, output: String, extraArgs: List<String> = emptyList()): Result {
         val problems = mutableListOf<Problem>()
+        val notes = mutableListOf<Note>()
         val c = s.container
         val v = info.video
+        val tracks = info.audio.filter { Compatibility.canDecodeAudio(it.codec) }
+            .let { if (Compatibility.singleAudioTrack(c)) it.take(1) else it }
         val video = if (c.audioOnly || v == null) VideoSettings.Disabled else s.video
-        val audio = if (!info.hasAudio) AudioSettings.Disabled else s.audio
+        val audio = if (tracks.isEmpty()) AudioSettings.Disabled else s.audio
         if (video == VideoSettings.Disabled && audio == AudioSettings.Disabled) problems += Problem.NoStreams
 
         val args = mutableListOf("-y")
@@ -29,44 +35,47 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         s.endUs?.let { args += listOf("-to", time(it)) }
         args += listOf("-i", input)
 
-        // Mapping: when copying everything into MKV, include subtitles and attachments too
-        if (c == Container.MKV && video == VideoSettings.Copy && audio == AudioSettings.Copy) {
-            args += listOf("-map", "0")
-        } else {
-            if (video != VideoSettings.Disabled) args += listOf("-map", "0:v:0")
-            if (audio != AudioSettings.Disabled) args += listOf("-map", "0:a?")
+        // Mapping. V is video without cover pictures; a plain copy into MKV keeps every video track
+        val copyAll = c == Container.MKV && video == VideoSettings.Copy && audio !is AudioSettings.Encode && audio !is AudioSettings.Custom
+        if (video != VideoSettings.Disabled) args += listOf("-map", if (copyAll) "0:V" else "0:V:0")
+        if (audio != AudioSettings.Disabled) {
+            args += if (tracks.size == info.audio.size) listOf("-map", "0:a") else tracks.flatMap { listOf("-map", "0:${it.index}") }
+            val dropped = info.audio - tracks.toSet()
+            if (dropped.isNotEmpty()) notes += Note.AudioDropped(dropped.map { it.codec.ifEmpty { "?" } }.distinct(), undecodable = dropped.any { !Compatibility.canDecodeAudio(it.codec) })
+        }
+        if (video != VideoSettings.Disabled) {
+            args += subtitles(info, c, notes)
+            if (c == Container.MKV) args += info.attachments.flatMap { listOf("-map", "0:$it") }
         }
 
         when (video) {
             VideoSettings.Disabled -> args += "-vn"
             VideoSettings.Copy -> {
-                if (v != null && v.codec !in videoCodecsFor(c)) problems += Problem.CannotCopy(c, listOf(v.codec))
+                if (!Compatibility.canCopyVideo(v!!.codec, c)) problems += Problem.CannotCopy(c, listOf(v.codec))
                 args += listOf("-c:v", "copy")
-                if (v?.codec == "hevc" && c.isQuickTime) args += listOf("-tag:v", "hvc1")
+                if (v.codec == "hevc" && c.isQuickTime) args += listOf("-tag:v", "hvc1")
             }
             is VideoSettings.Encode -> args += encodeVideo(video, v!!, c, problems)
-            is VideoSettings.Custom -> args += customVideo(video, v!!)
+            is VideoSettings.Custom -> args += customVideo(video, v!!, c)
         }
 
         when (audio) {
             AudioSettings.Disabled -> args += "-an"
             AudioSettings.Copy -> {
-                val bad = info.audio.map { it.codec }.filter { it !in audioCodecsFor(c) }
-                if (bad.isNotEmpty()) problems += Problem.CannotCopy(c, bad.distinct())
+                val bad = tracks.filterNot { Compatibility.canCopyAudio(it, c) }
+                if (bad.isNotEmpty()) problems += Problem.CannotCopy(c, bad.map { it.codec }.distinct())
                 args += listOf("-c:a", "copy")
             }
             is AudioSettings.Encode -> {
-                if (audio.encoder.ffName !in audioEncodersFor(c)) problems += Problem.NotAllowed(c, audio.encoder.label)
-                args += listOf("-c:a", audio.encoder.ffName)
-                if (!audio.encoder.lossless) args += listOf("-b:a", "${audio.bitrateKbps}k")
-                audio.channels?.let { args += listOf("-ac", it.toString()) }
-                args += options(audio.options)
+                if (!Compatibility.canEncodeAudio(audio.encoder, c)) problems += Problem.NotAllowed(c, audio.encoder.label)
+                args += encodeAudio(audio, tracks, c)
             }
             is AudioSettings.Custom -> {
                 args += listOf("-c:a", audio.encoder)
                 audio.bitrateKbps?.let { args += listOf("-b:a", "${it}k") }
                 audio.channels?.let { args += listOf("-ac", it.toString()) }
                 audio.sampleRate?.let { args += listOf("-ar", it.toString()) }
+                if (audio.experimental) args += listOf("-strict:a", "experimental")
                 args += options(audio.options)
             }
         }
@@ -78,31 +87,70 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         if (c.isQuickTime || c == Container.M4A) args += listOf("-movflags", "+faststart")
         args += extraArgs
         args += listOf("-f", c.muxer, output)
-        return Result(args, OutputSpec(c.ext, c.mime, c.muxer, c.kind), problems)
+        return Result(args, OutputSpec(c.ext, c.mime, c.muxer, c.kind), problems, notes)
+    }
+
+    /** Keeps the subtitles the container can hold, converting text formats; the others are reported */
+    private fun subtitles(info: MediaInfo, c: Container, notes: MutableList<Note>): List<String> {
+        val kept = info.subtitles.mapNotNull { sub -> Compatibility.subtitleEncoder(sub.codec, c)?.let { sub to it } }
+        val dropped = info.subtitles - kept.map { it.first }.toSet()
+        if (dropped.isNotEmpty()) notes += Note.SubtitlesDropped(c, dropped.map { it.codec.ifEmpty { "?" } }.distinct())
+        if (kept.isEmpty()) return emptyList()
+        val map = if (dropped.isEmpty()) listOf("-map", "0:s") else kept.flatMap { listOf("-map", "0:${it.first.index}") }
+        val encoders = kept.map { it.second }
+        return map + if (encoders.distinct().size == 1) listOf("-c:s", encoders[0])
+        else encoders.flatMapIndexed { i, e -> listOf("-c:s:$i", e) }
+    }
+
+    private fun encodeAudio(a: AudioSettings.Encode, tracks: List<AudioStream>, c: Container): List<String> {
+        val out = mutableListOf("-c:a", a.encoder.ffName)
+        // Every track is encoded with the same options, so they have to suit all of them
+        val channels = tracks.map { minOf(a.channels ?: it.channels, Compatibility.maxChannels(a.encoder)) }
+        val minRate = if (a.encoder == AudioEncoder.MP3) Compatibility.minSampleRate("mp3", c) else 0
+        val resample = when {
+            a.encoder == AudioEncoder.VORBIS && tracks.any { it.sampleRate > Compatibility.VORBIS_MAX_RATE } -> 48_000
+            tracks.any { it.sampleRate < minRate } -> minRate
+            else -> null
+        }
+        if (!a.encoder.lossless) {
+            val ranges = tracks.mapIndexed { i, t ->
+                Compatibility.audioBitrates(a.encoder, channels[i], resample ?: t.sampleRate)
+            }
+            val kbps = a.bitrateKbps.coerceAtMost(ranges.minOf { it.last }).coerceAtLeast(ranges.maxOf { it.first })
+            out += listOf("-b:a", "${kbps}k")
+        }
+        when {
+            a.channels != null -> out += listOf("-ac", minOf(a.channels, Compatibility.maxChannels(a.encoder)).toString())
+            // libopus knows 5.1 but not 5.1(side), which is what AC-3 and DTS decode to
+            a.encoder == AudioEncoder.OPUS && tracks.any { it.channels > 2 } ->
+                out += listOf("-af", "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono")
+        }
+        resample?.let { out += listOf("-ar", it.toString()) }
+        return out + options(a.options)
     }
 
     private fun encodeVideo(e: VideoSettings.Encode, v: VideoStream, c: Container, problems: MutableList<Problem>): List<String> {
-        if (e.encoder.codec !in videoCodecsForEncode(c)) problems += Problem.NotAllowed(c, e.encoder.codec.label)
+        if (!Compatibility.canEncodeVideo(e.encoder.codec, c)) problems += Problem.NotAllowed(c, e.encoder.codec.label)
         val (w, h) = outputSize(v, e.height)
         val fps = e.fps ?: v.fps
-        val hwEnc = if (e.encoder.hardware) hw.find(e.encoder.codec, w, h, fps, e.mode, e.tenBit) else null
+        val hwEnc = if (e.encoder.hardware) hw.find(e.encoder.codec, w, h, e.mode, e.tenBit) else null
         val tenBit = e.tenBit && e.encoder.supports10Bit && (!e.encoder.hardware || hwEnc?.tenBit == true)
         if (e.tenBit && !tenBit) problems += Problem.NoTenBit(e.encoder.ffName)
         val out = mutableListOf<String>()
 
-        // Filters: HDR -> SDR (for 8-bit output), invalid color tag fix, scale, fps, pixel format
+        val toneMap = v.isHdr && !tenBit
+        val tags = if (toneMap) ColorTags.BT709 else colorTags(v)
         val chain = buildList {
-            when {
-                v.isHdr && !tenBit -> addAll(listOf(
-                    "zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709",
-                    "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv",
-                ))
-                v.hasInvalidColorTags -> add("setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709")
-            }
-            if (e.height != null && e.height != v.displayHeight) add("scale=-2:${e.height}:flags=bicubic")
+            if (v.hasBogusColorTags) add(tags.setparams)
+            if (toneMap) addAll(toneMap(v))
+            addAll(resize(v, e.height))
             if (e.fps != null) add("fps=${trimNumber(e.fps)}")
+            if (e.encoder.hardware && v.isRgb) add("scale=out_color_matrix=bt709")
             // MediaCodec takes 10-bit input as P010 (MSB-aligned 10 bits)
             add(when { !tenBit -> "format=yuv420p"; e.encoder.hardware -> "format=p010le"; else -> "format=yuv420p10le" })
+            // HW encoders need every tag (Qualcomm writes ycgco / log316 for missing ones), and since FFmpeg 9 the
+            // encoder takes them from the frame, not from -color_primaries / -color_trc. SW encoders cope with none
+            if (e.encoder.hardware) add(tags.setparams)
         }
         out += listOf("-vf", chain.joinToString(","))
         out += listOf("-c:v", e.encoder.ffName)
@@ -123,6 +171,8 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             if (tenBit && e.encoder.codec == VideoCodec.HEVC) out += listOf("-profile:v", "main10")
             // Without this the encoder runs at power-saving clocks, about real time (240 is enough; too large gives EINVAL)
             out += listOf("-operating_rate", "240", "-g", (fps * 2).roundToLong().coerceAtLeast(1).toString())
+            // Converts full-range input (screen recordings, images) instead of only relabeling it
+            out += listOf("-color_range", "tv")
         } else {
             e.preset?.let {
                 out += when (e.encoder) {
@@ -141,27 +191,16 @@ class CommandBuilder(private val hw: HardwareEncoders) {
                 )
             }
         }
-
-        // Set color tags explicitly for HW encoders (Qualcomm writes invalid ycgco/log316 otherwise).
-        // SW encoders get the frame color info from FFmpeg automatically, so leave them alone
-        if (e.encoder.hardware) {
-            val keep = v.hasValidColorTags && !v.isHdr
-            out += listOf(
-                "-colorspace", if (keep) v.colorSpace!! else "bt709",
-                "-color_primaries", if (keep) v.colorPrimaries!! else "bt709",
-                "-color_trc", if (keep) v.colorTransfer!! else "bt709",
-                "-color_range", "tv",
-            )
-        }
         if (e.encoder.codec == VideoCodec.HEVC && c.isQuickTime) out += listOf("-tag:v", "hvc1")
         out += options(e.options)
         return out
     }
 
-    private fun customVideo(e: VideoSettings.Custom, v: VideoStream): List<String> {
+    private fun customVideo(e: VideoSettings.Custom, v: VideoStream, c: Container): List<String> {
         val out = mutableListOf<String>()
         val chain = buildList {
-            if (e.height != null && e.height != v.displayHeight) add("scale=-2:${e.height}:flags=bicubic")
+            if (v.hasBogusColorTags) add(colorTags(v).setparams)
+            if (e.height != null || Compatibility.needsEvenSize(e.encoder)) addAll(resize(v, e.height))
             if (e.fps != null) add("fps=${trimNumber(e.fps)}")
             e.pixFmt?.let { add("format=$it") }
         }
@@ -169,18 +208,60 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         out += listOf("-c:v", e.encoder)
         e.bitrateKbps?.let { out += listOf("-b:v", "${it}k") }
         e.quality?.let { out += listOf("-q:v", it.toString()) }
+        if (e.experimental) out += listOf("-strict:v", "experimental")
+        if (Compatibility.isHevcEncoder(e.encoder) && c.isQuickTime) out += listOf("-tag:v", "hvc1")
         out += options(e.options)
         return out
     }
 
     private fun options(o: Map<String, String>) = o.flatMap { (k, v) -> listOf("-$k", v) }
 
+    /** Scales to [height], or cuts an odd row / column: 4:2:0 video has none */
+    private fun resize(v: VideoStream, height: Int?): List<String> {
+        val (w, h) = outputSize(v, height)
+        return when {
+            height != null && height != v.displayHeight -> listOf("scale=-2:$h:flags=bicubic")
+            w != v.displayWidth || h != v.displayHeight -> listOf("crop=$w:$h:0:0")
+            else -> emptyList()
+        }
+    }
+
+    /** All tags are set first because zscale finds no conversion path when one is missing */
+    private fun toneMap(v: VideoStream): List<String> {
+        return listOf(
+            colorTags(v).setparams, "zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709",
+            "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv",
+        )
+    }
+
+    private data class ColorTags(val space: String, val primaries: String, val transfer: String) {
+        val setparams get() = "setparams=colorspace=$space:color_primaries=$primaries:color_trc=$transfer"
+
+        companion object {
+            val BT709 = ColorTags("bt709", "bt709", "bt709")
+            val BT601 = ColorTags("smpte170m", "smpte170m", "smpte170m")
+            val BT2020 = ColorTags("bt2020nc", "bt2020", "bt709")
+        }
+    }
+
+    /** The tags of the source, with the missing ones filled in the way players guess them */
+    private fun colorTags(v: VideoStream): ColorTags {
+        if (v.hasBogusColorTags || v.isRgb) return ColorTags.BT709
+        val guess = when {
+            v.isHdr -> ColorTags.BT2020
+            v.displayHeight in 1..576 -> ColorTags.BT601
+            else -> ColorTags.BT709
+        }
+        fun String?.or(default: String) = if (this == null || this == "unknown" || this == "unspecified") default else this
+        return ColorTags(v.colorSpace.or(guess.space), v.colorPrimaries.or(guess.primaries), v.colorTransfer.or(guess.transfer))
+    }
+
     companion object {
         /** Settings right after opening a file: a container close to the input, video and audio copied */
         fun defaults(info: MediaInfo): OutputSettings {
             val v = info.video
             if (v == null) {
-                val a = info.audio.firstOrNull()?.codec
+                val a = info.audio.firstOrNull { Compatibility.canDecodeAudio(it.codec) }?.codec
                 val (container, audio) = when (a) {
                     "aac", "alac" -> Container.M4A to AudioSettings.Copy
                     "mp3" -> Container.MP3 to AudioSettings.Copy
@@ -190,16 +271,20 @@ class CommandBuilder(private val hw: HardwareEncoders) {
                 }
                 return OutputSettings(container, VideoSettings.Disabled, audio)
             }
+            val tracks = info.audio.filter { Compatibility.canDecodeAudio(it.codec) }
+            // ffprobe names Matroska and WebM alike, so the content decides
             val container = when {
                 info.formatName.startsWith("mov") -> Container.MP4
-                info.formatName.contains("webm") && v.codec in setOf("vp8", "vp9", "av1") &&
-                    info.audio.all { it.codec in setOf("opus", "vorbis") } -> Container.WEBM
-                info.formatName.startsWith("matroska") -> Container.MKV
+                info.formatName.startsWith("matroska") -> if (
+                    Compatibility.canCopyVideo(v.codec, Container.WEBM) && info.attachments.isEmpty() &&
+                    tracks.all { Compatibility.canCopyAudio(it, Container.WEBM) } &&
+                    info.subtitles.all { Compatibility.subtitleEncoder(it.codec, Container.WEBM) == "copy" }
+                ) Container.WEBM else Container.MKV
                 else -> Container.MP4
             }
-            val audio = if (info.audio.all { it.codec in audioCodecsFor(container) }) AudioSettings.Copy
+            val audio = if (tracks.all { Compatibility.canCopyAudio(it, container) }) AudioSettings.Copy
             else AudioSettings.Encode(AudioEncoder.AAC, AudioEncoder.AAC.defaultKbps)
-            val video = if (v.codec in videoCodecsFor(container)) VideoSettings.Copy else defaultEncode(VideoEncoder.LIBX264, v)
+            val video = if (Compatibility.canCopyVideo(v.codec, container)) VideoSettings.Copy else defaultEncode(VideoEncoder.LIBX264, v)
             return OutputSettings(container, video, audio)
         }
 
@@ -219,66 +304,34 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             )
         }
 
+        /** Another encoder with as much of [from] as it supports; the codec-specific values start from its defaults */
+        fun switchEncoder(from: VideoSettings, encoder: VideoEncoder, v: VideoStream): VideoSettings.Encode = when (from) {
+            is VideoSettings.Encode -> {
+                val fresh = defaultEncode(encoder, v, from.height).copy(fps = from.fps, tenBit = from.tenBit && encoder.supports10Bit)
+                when {
+                    from.encoder.codec != encoder.codec -> fresh
+                    from.mode in encoder.rateModes && from.mode != RateMode.CRF && from.mode != RateMode.CQ ->
+                        fresh.copy(mode = from.mode, bitrateKbps = from.bitrateKbps)
+                    else -> fresh.copy(bitrateKbps = from.bitrateKbps)
+                }
+            }
+            is VideoSettings.Custom -> defaultEncode(encoder, v, from.height).copy(fps = from.fps)
+            else -> defaultEncode(encoder, v)
+        }
+
+        /** Even in both directions, as 4:2:0 video requires */
         fun outputSize(v: VideoStream, height: Int?): Pair<Int, Int> {
             val h = height ?: v.displayHeight
-            val w = (v.displayWidth.toLong() * h / v.displayHeight.coerceAtLeast(1)).toInt().let { it - it % 2 }
-            return w to h
-        }
-
-        fun videoCodecsFor(c: Container) = when (c) {
-            Container.MP4 -> setOf("h264", "hevc", "av1", "mpeg4", "vp9")
-            Container.MOV -> setOf("h264", "hevc", "mpeg4", "prores", "mjpeg")
-            Container.WEBM -> setOf("vp8", "vp9", "av1")
-            Container.MKV -> setOf("*")
-            else -> emptySet()
-        }.let { set -> if ("*" in set) AnyCodec else set }
-
-        fun audioCodecsFor(c: Container): Set<String> = when (c) {
-            Container.MP4 -> setOf("aac", "mp3", "alac", "ac3", "eac3", "opus", "flac")
-            Container.MOV -> setOf("aac", "mp3", "alac", "ac3", "pcm_s16le", "pcm_s24le")
-            Container.WEBM -> setOf("opus", "vorbis")
-            Container.MKV -> AnyCodec
-            Container.M4A -> setOf("aac", "alac")
-            Container.MP3 -> setOf("mp3")
-            Container.OPUS -> setOf("opus")
-            Container.FLAC -> setOf("flac")
-            Container.WAV -> setOf("pcm_s16le", "pcm_s24le", "pcm_f32le", "pcm_u8")
-        }
-
-        fun audioEncodersFor(c: Container): Set<String> = when (c) {
-            Container.MP4 -> setOf("aac", "libmp3lame", "libopus", "flac")
-            Container.MOV -> setOf("aac", "libmp3lame", "pcm_s16le")
-            Container.WEBM -> setOf("libopus", "libvorbis")
-            Container.MKV -> AnyCodec
-            Container.M4A -> setOf("aac")
-            Container.MP3 -> setOf("libmp3lame")
-            Container.OPUS -> setOf("libopus")
-            Container.FLAC -> setOf("flac")
-            Container.WAV -> setOf("pcm_s16le")
-        }
-
-        private fun videoCodecsForEncode(c: Container) = when (c) {
-            Container.MP4, Container.MKV -> VideoCodec.entries.toSet()
-            Container.MOV -> setOf(VideoCodec.H264, VideoCodec.HEVC)
-            Container.WEBM -> setOf(VideoCodec.VP9, VideoCodec.AV1)
-            else -> emptySet()
+            val w = (v.displayWidth.toLong() * h / v.displayHeight.coerceAtLeast(1)).toInt()
+            return (w - w % 2).coerceAtLeast(2) to (h - h % 2).coerceAtLeast(2)
         }
 
         private val Container.isQuickTime get() = this == Container.MP4 || this == Container.MOV
 
-        fun time(us: Long) = "%d.%06d".format(us / 1_000_000, us % 1_000_000).trimEnd('0').trimEnd('.')
+        fun time(us: Long) = String.format(Locale.ROOT, "%d.%06d", us / 1_000_000, us % 1_000_000).trimEnd('0').trimEnd('.')
 
         private fun trimNumber(d: Double) = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
     }
-}
-
-/** A set that contains everything (for MKV) */
-private object AnyCodec : Set<String> {
-    override val size = Int.MAX_VALUE
-    override fun contains(element: String) = true
-    override fun containsAll(elements: Collection<String>) = true
-    override fun isEmpty() = false
-    override fun iterator(): Iterator<String> = emptyList<String>().iterator()
 }
 
 /** Why a command cannot run. The app turns these into localized messages */
@@ -300,4 +353,13 @@ sealed interface Problem {
 
     /** No usable HW encoder for [codec] at this size and rate control on this device */
     data class NoHardwareEncoder(val codec: VideoCodec, val width: Int, val height: Int, val mode: RateMode) : Problem
+}
+
+/** What gets lost without being an error. Localized by the app, like [Problem] */
+sealed interface Note {
+    /** [container] cannot hold these subtitles, and they cannot be converted either */
+    data class SubtitlesDropped(val container: Container, val codecs: List<String>) : Note
+
+    /** Audio tracks left out: FFmpeg has no decoder for them ([undecodable]), or the container holds only one track */
+    data class AudioDropped(val codecs: List<String>, val undecodable: Boolean) : Note
 }

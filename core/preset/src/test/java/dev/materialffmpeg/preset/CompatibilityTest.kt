@@ -1,0 +1,176 @@
+package dev.materialffmpeg.preset
+
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * Whatever [CommandBuilder] reports as runnable has to run: this puts the combinations of awkward inputs, containers and
+ * encoders through the ffmpeg of the build machine. Skipped when there is none (HW encoders are tested on devices).
+ */
+class CompatibilityTest {
+
+    private val builder = CommandBuilder { _, _, _, _, _ -> null }
+
+    @Test
+    fun defaultsRunInEveryContainer() = check(
+        inputs.flatMap { (name, info) ->
+            val d = CommandBuilder.defaults(info)
+            assertTrue("$name: the defaults must be runnable", builder.build(d, info, "", "").problems.isEmpty())
+            Container.entries.map { Case(name, d.copy(container = it)) }
+        },
+    )
+
+    @Test
+    fun copyRunsWhereOffered() = check(
+        inputs.keys.flatMap { i -> Container.entries.map { Case(i, OutputSettings(it, VideoSettings.Copy, AudioSettings.Copy)) } },
+    )
+
+    @Test
+    fun videoEncodersRun() = check(
+        inputs.filter { it.value.hasVideo }.flatMap { (i, info) ->
+            VideoEncoder.entries.filter { !it.hardware }.flatMap { encoder ->
+                val base = CommandBuilder.defaultEncode(encoder, info.video!!).copy(preset = encoder.presets.let { if (encoder.codec == VideoCodec.H264 || encoder.codec == VideoCodec.HEVC) it.first() else it.last() })
+                encoder.rateModes.map { base.copy(mode = it) } + base.copy(height = 90, fps = 12.5) +
+                    listOf(base.copy(tenBit = true)).filter { encoder.supports10Bit }
+            }.map { Case(i, OutputSettings(Container.MKV, it, AudioSettings.Disabled)) }
+        },
+    )
+
+    @Test
+    fun videoEncodersRunInEveryContainer() = check(
+        VideoEncoder.entries.filter { !it.hardware }.flatMap { encoder ->
+            val e = CommandBuilder.defaultEncode(encoder, inputs.getValue("subs.mkv").video!!)
+            Container.entries.map { Case("subs.mkv", OutputSettings(it, e, AudioSettings.Encode(AudioEncoder.OPUS, 128))) }
+        },
+    )
+
+    @Test
+    fun audioEncodersRun() = check(
+        inputs.filter { it.value.hasAudio }.keys.flatMap { i ->
+            Container.entries.flatMap { c ->
+                AudioEncoder.entries.filter { Compatibility.canEncodeAudio(it, c) }.flatMap { encoder ->
+                    // The bitrate limits do not depend on the container, so all of them are tried in MKV only
+                    val bitrates = if (encoder.lossless) listOf(0) else if (c == Container.MKV) listOf(64, 128, 320) else listOf(encoder.defaultKbps)
+                    listOf(null, 1, 2, 6).flatMap { ch -> bitrates.map { Case(i, OutputSettings(c, VideoSettings.Disabled, AudioSettings.Encode(encoder, it, ch))) } }
+                }
+            }
+        },
+    )
+
+    @Test
+    fun experimentalEncodersRun() = check(
+        listOf(
+            Case("base.mp4", OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Custom("opus", experimental = true))),
+            Case("base.mp4", OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Custom("vorbis", experimental = true, channels = 2))),
+            Case("odd.mkv", OutputSettings(Container.MKV, VideoSettings.Custom("libx265"), AudioSettings.Disabled)),
+        ),
+    )
+
+    /** Subtitles that fit are kept: text is converted where needed, pictures only fit into MKV */
+    @Test
+    fun subtitlesAreKept() {
+        fun subtitles(input: String, s: OutputSettings) = run(Case(input, s)).let { (out, log) ->
+            assertTrue(log, out != null)
+            probe(out!!).subtitles.map { it.codec }
+        }
+        val x264 = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, inputs.getValue("subs.mkv").video!!).copy(preset = "ultrafast")
+        val aac = AudioSettings.Encode(AudioEncoder.AAC, 128)
+        assertEquals(listOf("subrip", "ass", "hdmv_pgs_subtitle"), subtitles("subs.mkv", OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Copy)))
+        assertEquals(listOf("subrip", "ass", "hdmv_pgs_subtitle"), subtitles("subs.mkv", OutputSettings(Container.MKV, x264, aac)))
+        assertEquals(listOf("mov_text", "mov_text"), subtitles("subs.mkv", OutputSettings(Container.MP4, x264, aac)))
+        assertEquals(listOf("subrip"), subtitles("timecode.mov", OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Copy)))
+        assertEquals(listOf("mov_text"), subtitles("timecode.mov", OutputSettings(Container.MP4, VideoSettings.Copy, AudioSettings.Copy)))
+        val notes = builder.build(OutputSettings(Container.MP4, x264, aac), inputs.getValue("subs.mkv"), "", "").notes
+        assertEquals(listOf(Note.SubtitlesDropped(Container.MP4, listOf("hdmv_pgs_subtitle"))), notes)
+    }
+
+    // --- Running ---------------------------------------------------------------------------
+
+    private data class Case(val input: String, val settings: OutputSettings)
+
+    private fun check(cases: List<Case>) {
+        val runnable = cases.filter { builder.build(it.settings, inputs.getValue(it.input), "", "").problems.isEmpty() }
+        assertTrue("nothing to run", runnable.isNotEmpty())
+        val failures = runnable.parallelStream().map { c -> run(c).let { (out, log) -> if (out == null) "$c\n$log" else { out.delete(); null } } }
+            .toList().filterNotNull()
+        println("${runnable.size} of ${cases.size} combinations are offered, ${failures.size} failed")
+        assertTrue("${failures.size} of ${runnable.size} failed:\n\n" + failures.take(12).joinToString("\n\n"), failures.isEmpty())
+    }
+
+    /** The output, or null and why */
+    private fun run(c: Case): Pair<File?, String> {
+        val out = File.createTempFile("out", "." + c.settings.container.ext, dir)
+        val args = builder.build(c.settings, inputs.getValue(c.input), File(dir, c.input).path, out.path).args
+        val (rc, log) = exec(listOf("ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1") + args)
+        return if (rc == 0 && out.length() > 0) out to log else null to "ffmpeg ${args.joinToString(" ")}\n${log.lines().take(4).joinToString("\n")}"
+    }
+
+    private companion object {
+        lateinit var dir: File
+        lateinit var inputs: Map<String, MediaInfo>
+
+        fun exec(cmd: List<String>): Pair<Int, String> {
+            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            p.outputStream.close()
+            val text = p.inputStream.bufferedReader().readText()
+            check(p.waitFor(60, TimeUnit.SECONDS)) { "timeout: $cmd" }
+            return p.exitValue() to text
+        }
+
+        fun probe(f: File) = MediaInfo.parse(exec(listOf("ffprobe") + MediaInfo.PROBE_ARGS + f.path).second)
+
+        fun available(tool: String) = try { exec(listOf(tool, "-version")).first == 0 } catch (_: java.io.IOException) { false }
+
+        /** A PGS stream with a single empty segment; it is only ever copied */
+        fun pgs() = ByteArrayOutputStream().also { bytes ->
+            DataOutputStream(bytes).run { writeBytes("PG"); writeInt(9000); writeInt(0); writeByte(0x80); writeShort(0) }
+        }.toByteArray()
+
+        @JvmStatic @BeforeClass
+        fun createInputs() {
+            assumeTrue("ffmpeg and ffprobe are needed", available("ffmpeg") && available("ffprobe"))
+            dir = File.createTempFile("mff", "").apply { delete(); mkdirs() }
+            File(dir, "s.srt").writeText("1\n00:00:00,000 --> 00:00:00,200\nこんにちは\n")
+            File(dir, "p.sup").writeBytes(pgs())
+            fun video(size: String, filter: String = "null") = listOf("-f", "lavfi", "-i", "testsrc2=s=$size:r=25:d=0.4,$filter")
+            fun audio(layout: String, rate: Int) = listOf("-f", "lavfi", "-i", "sine=r=$rate:d=0.4,aformat=channel_layouts=$layout")
+            fun make(name: String, vararg args: List<String>) {
+                val (rc, log) = exec(listOf("ffmpeg", "-loglevel", "error", "-nostdin", "-y") + args.flatMap { it } + File(dir, name).path)
+                check(rc == 0) { "$name: $log" }
+            }
+            fun s(text: String) = text.split(" ")
+            make("base.mp4", video("320x180"), audio("stereo", 48000), s("-c:v libx264 -pix_fmt yuv420p -c:a aac"))
+            make("odd.mkv", video("161x91"), audio("5.1(side)", 48000), s("-c:v ffv1 -pix_fmt yuv444p -c:a ac3"))
+            make("subs.mkv", video("320x180"), audio("stereo", 44100), audio("mono", 22050),
+                listOf("-i", File(dir, "s.srt").path, "-i", File(dir, "s.srt").path, "-i", File(dir, "p.sup").path),
+                s("-map 0 -map 1 -map 2 -map 3 -map 4 -map 5 -c:v libx264 -pix_fmt yuv420p -c:a:0 libmp3lame -c:a:1 flac -c:s:0 srt -c:s:1 ass -c:s:2 copy"))
+            make("timecode.mov", video("320x180"), audio("stereo", 48000), listOf("-i", File(dir, "s.srt").path),
+                s("-c:v libx264 -pix_fmt yuv420p -c:a pcm_s16le -c:s mov_text -timecode 01:00:00:00"))
+            make("vp9.mkv", video("320x180"), audio("stereo", 48000), listOf("-i", File(dir, "s.srt").path), s("-c:v libvpx-vp9 -cpu-used 8 -deadline realtime -c:a libopus -c:s srt"))
+            make("hdr10.mkv", video("320x180", "format=yuv420p10le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=tv"), s("-c:v ffv1"))
+            make("hlg-untagged.mkv", video("320x180", "format=yuv420p10le,setparams=color_trc=arib-std-b67"), s("-c:v ffv1"))
+            make("bogus-tags.mkv", video("320x180", "format=yuv420p,setparams=colorspace=ycgco:color_trc=log316"), s("-c:v ffv1"))
+            make("odd.gif", video("161x91"))
+            make("still.png", video("161x91"), s("-frames:v 1"))
+            make("fullrange.avi", video("320x180"), audio("mono", 8000), s("-c:v mjpeg -pix_fmt yuvj420p -c:a pcm_s16le"))
+            make("cover.m4a", audio("stereo", 48000), listOf("-i", File(dir, "still.png").path), s("-map 0 -map 1 -c:a aac -c:v png -disposition:v attached_pic"))
+            make("call.wav", audio("mono", 8000))
+            make("call.mp3", audio("mono", 8000))
+            make("hires.flac", audio("stereo", 96000))
+            make("surround.wav", audio("5.1", 44100))
+            inputs = dir.listFiles()!!.filter { it.name != "s.srt" && it.name != "p.sup" }.associate { it.name to probe(it) }.toSortedMap()
+            check(inputs.getValue("subs.mkv").subtitles.size == 3)
+        }
+
+        @JvmStatic @AfterClass
+        fun cleanUp() { if (::dir.isInitialized) dir.deleteRecursively() }
+    }
+}

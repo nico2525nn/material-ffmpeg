@@ -15,7 +15,9 @@ data class MediaInfo(
     val bitRate: Long,
     val video: VideoStream?,
     val audio: List<AudioStream>,
-    val subtitleCount: Int,
+    val subtitles: List<SubtitleStream> = emptyList(),
+    /** Indexes of the attachments (fonts, covers) that carry the name and type Matroska needs */
+    val attachments: List<Int> = emptyList(),
 ) {
     val hasVideo get() = video != null
     val hasAudio get() = audio.isNotEmpty()
@@ -50,6 +52,7 @@ data class MediaInfo(
                 }
             val audio = streams.filter { it.str("codec_type") == "audio" }.map { s ->
                 AudioStream(
+                    index = s.int("index") ?: 0,
                     codec = s.str("codec_name") ?: "",
                     profile = s.str("profile"),
                     language = s["tags"]?.jsonObject?.str("language"),
@@ -65,7 +68,13 @@ data class MediaInfo(
                 bitRate = format.long("bit_rate") ?: 0L,
                 video = video,
                 audio = audio,
-                subtitleCount = streams.count { it.str("codec_type") == "subtitle" },
+                subtitles = streams.filter { it.str("codec_type") == "subtitle" }
+                    .map { SubtitleStream(it.int("index") ?: 0, it.str("codec_name") ?: "") },
+                attachments = streams.filter { s ->
+                    val tags = s["tags"]?.jsonObject
+                    (s.str("codec_type") == "attachment" || s.isAttachedPicture()) &&
+                        tags?.str("filename") != null && tags.str("mimetype") != null
+                }.mapNotNull { it.int("index") },
             )
         }
 
@@ -105,29 +114,27 @@ data class VideoStream(
     /** Displayed size, taking rotation into account */
     val displayWidth get() = if (rotation % 180 != 0) height else width
     val displayHeight get() = if (rotation % 180 != 0) width else height
+    val isRgb get() = colorSpace == "gbr" || pixFmt.startsWith("rgb") || pixFmt.startsWith("bgr") || pixFmt.startsWith("gbr") ||
+        pixFmt.startsWith("argb") || pixFmt.startsWith("abgr") || pixFmt == "pal8"
     val isHdr get() = colorTransfer == "smpte2084" || colorTransfer == "arib-std-b67"
 
     /**
-     * Whether the color tags are known valid values. Qualcomm HW encoders write invalid ones such as
-     * ycgco/log316, and passing them to swscale makes the conversion fail with ENOSYS
+     * Tags no real video has. Qualcomm HW encoders write ycgco / log316 when they are given none, and swscale fails
+     * with ENOSYS on them. Anything else is left alone, also when it is unusual (bt2020-10, smpte432, ...)
      */
-    val hasValidColorTags
-        get() = colorSpace in VALID_SPACES && colorPrimaries in VALID_PRIMARIES && colorTransfer in VALID_TRC
-
-    /** Set but invalid (unset / unknown is not invalid) */
-    val hasInvalidColorTags
-        get() = listOf(colorSpace to VALID_SPACES, colorPrimaries to VALID_PRIMARIES, colorTransfer to VALID_TRC)
-            .any { (value, valid) -> value != null && value != "unknown" && value !in valid }
+    val hasBogusColorTags
+        get() = colorSpace in BOGUS_SPACES || colorPrimaries == "reserved" || colorTransfer in BOGUS_TRC
 
     private companion object {
-        val VALID_SPACES = setOf("bt709", "bt470bg", "smpte170m", "bt2020nc")
-        val VALID_PRIMARIES = setOf("bt709", "bt470bg", "smpte170m", "bt2020")
-        val VALID_TRC = setOf("bt709", "smpte170m", "bt470bg", "iec61966-2-1", "smpte2084", "arib-std-b67")
+        val BOGUS_SPACES = setOf("ycgco", "reserved")
+        val BOGUS_TRC = setOf("log100", "log316", "reserved")
     }
-    val is10Bit get() = pixFmt.contains("10") || pixFmt.contains("p016")
 }
 
+data class SubtitleStream(val index: Int, val codec: String)
+
 data class AudioStream(
+    val index: Int = 0,
     val codec: String,
     val profile: String? = null,
     val language: String? = null,
