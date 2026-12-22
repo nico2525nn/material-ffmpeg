@@ -97,7 +97,8 @@ fun HomeScreen(
 
     Scaffold(
         bottomBar = {
-            if (input?.info != null && settings != null) {
+            // A running job is shown even without an input: it outlives the screen that started it
+            if (job is JobState.Running || (input?.info != null && settings != null)) {
                 BottomBar(job, preview, onRun = vm::run, onCancel = vm::cancel)
             }
         },
@@ -118,23 +119,24 @@ fun HomeScreen(
                 }
             }
 
+            input?.let { InputCard(it, removable = job !is JobState.Running, onPick = onPick, onClear = vm::clear) }
+            when (job) {
+                is JobState.Done -> DoneCard(job, vm::dismiss)
+                is JobState.Failed -> FailedCard(job, vm.log.collectAsStateWithLifecycle().value, canRetry = settings != null, vm::dismiss, vm::retryWithSoftware)
+                else -> Unit
+            }
+
             if (input == null) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 480.dp), contentAlignment = Alignment.Center) {
                     Button(
                         onClick = onPick,
+                        enabled = job !is JobState.Running,
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.height(ButtonDefaults.MediumContainerHeight),
                         contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
                     ) { Text(stringResource(R.string.choose_input), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight)) }
                 }
                 return@Column
-            }
-
-            InputCard(input, removable = job !is JobState.Running, onPick = onPick, onClear = vm::clear)
-            when (job) {
-                is JobState.Done -> DoneCard(job, vm::dismiss)
-                is JobState.Failed -> FailedCard(job, vm.log.collectAsStateWithLifecycle().value, vm::dismiss, vm::retryWithSoftware)
-                else -> Unit
             }
 
             val info = input.info
@@ -616,15 +618,15 @@ private fun DoneCard(job: JobState.Done, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun FailedCard(job: JobState.Failed, log: List<String>, onDismiss: () -> Unit, onRetry: () -> Unit) {
+private fun FailedCard(job: JobState.Failed, log: List<String>, canRetry: Boolean, onDismiss: () -> Unit, onRetry: () -> Unit) {
     Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.errorContainer) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(job.message, style = MaterialTheme.typography.titleSmall)
-            SelectionContainer {
+            if (log.isNotEmpty()) SelectionContainer {
                 Text(log.takeLast(8).joinToString("\n"), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (job.retryWithSoftware) {
+                if (job.retryWithSoftware && canRetry) {
                     FilledTonalButton(onClick = onRetry, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.retry_software)) }
                 }
                 Spacer(Modifier.weight(1f))

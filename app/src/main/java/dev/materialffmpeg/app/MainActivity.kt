@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        app.selfTest.stop()
         app.releasePrewarm()
         super.onStop()
     }

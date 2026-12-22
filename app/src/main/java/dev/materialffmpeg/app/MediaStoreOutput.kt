@@ -1,11 +1,15 @@
 package dev.materialffmpeg.app
 
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.util.Log
+import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
 import dev.materialffmpeg.preset.MediaKind
 import java.io.File
 import java.io.IOException
@@ -45,6 +49,31 @@ class MediaStoreOutput(private val context: Context) {
     } catch (e: SecurityException) {
         Log.w(TAG, "delete $uri failed", e)
         false
+    }
+
+    /** Deletes the outputs of this app that were never published. Returns how many there were */
+    fun deletePending(): Int = listOf(
+        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+    ).sumOf { collection -> pendingIn(collection).count(::delete) }
+
+    private fun pendingIn(collection: Uri): List<Uri> {
+        val columns = arrayOf(MediaStore.MediaColumns._ID)
+        val where = "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND " +
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val values = arrayOf(context.packageName, "%/$FOLDER/")
+        val cursor = if (Build.VERSION.SDK_INT >= 30) {
+            resolver.query(collection, columns, Bundle().apply {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, values)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            }, null)
+        } else {
+            @Suppress("DEPRECATION") // replaced by the query argument above in API 30
+            resolver.query(MediaStore.setIncludePending(collection), columns, where, values, null)
+        }
+        return cursor?.use { c -> buildList { while (c.moveToNext()) add(ContentUris.withAppendedId(collection, c.getLong(0))) } }.orEmpty()
     }
 
     fun copyFrom(file: File, uri: Uri) {

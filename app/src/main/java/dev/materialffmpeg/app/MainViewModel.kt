@@ -3,6 +3,7 @@ package dev.materialffmpeg.app
 import android.app.Application
 import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.materialffmpeg.command.CommandLine
@@ -19,6 +20,9 @@ import dev.materialffmpeg.preset.VideoEncoder
 import dev.materialffmpeg.preset.VideoSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -142,10 +146,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var opening: Job? = null
+
     fun open(uri: Uri) {
-        if (jobs.busy) return
+        if (jobs.busy) {
+            Toast.makeText(mff, R.string.busy, Toast.LENGTH_SHORT).show()
+            return
+        }
         jobs.dismiss()
-        viewModelScope.launch(Dispatchers.IO) {
+        val previous = opening
+        opening = viewModelScope.launch(Dispatchers.IO) {
+            previous?.cancelAndJoin() // or its result would replace this one
             val file = try {
                 jobs.describe(uri)
             } catch (e: Exception) {
@@ -153,10 +164,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w(TAG, "describe $uri failed", e)
                 InputFile(uri, uri.lastPathSegment ?: "input", 0)
             }
+            ensureActive()
             _input.value = Input(file)
             _settings.value = null
             try {
                 val info = queries.probe(uri)
+                ensureActive()
                 _input.value = Input(file, info = info)
                 _settings.value = CommandBuilder.defaults(info)
             } catch (e: CancellationException) {
@@ -171,8 +184,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun clear() {
         if (jobs.busy) return
         jobs.dismiss()
-        _input.value = null
-        _settings.value = null
+        val previous = opening
+        opening = viewModelScope.launch {
+            previous?.cancelAndJoin() // or the input would come back once it is read
+            _input.value = null
+            _settings.value = null
+        }
     }
 
     fun update(transform: (OutputSettings) -> OutputSettings) = _settings.update { it?.let(transform) }

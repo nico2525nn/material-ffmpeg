@@ -16,6 +16,7 @@ import dev.materialffmpeg.preset.OutputSettings
 import dev.materialffmpeg.preset.VideoSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,6 +83,25 @@ class JobRunner(
 
     @Volatile private var cancelRequested = false
     @Volatile private var run: EngineRun? = null
+    @Volatile private var timedOut = false
+
+    /** Outputs of the command mode until they are copied. Deleted after each job, so leftovers mean an interrupted one */
+    private val workDir = File(context.cacheDir, "job")
+
+    /**
+     * Cleans up after a job that died with the app (crash, force stop). No job of this app can be running yet: the
+     * engine does not outlive the process that started it.
+     */
+    private val recovery = scope.launch(Dispatchers.IO) {
+        try {
+            File(context.cacheDir, "cmd").deleteRecursively() // used until 0.2.1, which never emptied it
+            val interrupted = store.deletePending() > 0 || workDir.exists()
+            workDir.deleteRecursively()
+            if (interrupted) _state.compareAndSet(JobState.Idle, JobState.Failed("ffmpeg", context.getString(R.string.error_interrupted)))
+        } catch (e: Exception) {
+            Log.e(TAG, "could not clean up after the last run", e) // must not keep new jobs from starting
+        }
+    }
     private var job: Job? = null
 
     val busy get() = _state.value is JobState.Running
@@ -129,10 +149,10 @@ class JobRunner(
      * on success the outputs are copied to Downloads (Download/MaterialFFmpeg).
      */
     fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob(COMMAND_JOB) {
-        val outDir = File(context.cacheDir, "cmd").apply { deleteRecursively(); mkdirs() }
+        workDir.mkdirs()
         val outputs = mutableListOf<File>()
         val expanded = Regex("""\{out\.([A-Za-z0-9]+)\}""").replace(command) { m ->
-            File(outDir, "${input?.name?.substringBeforeLast('.') ?: "output"}_${outputs.size + 1}.${m.groupValues[1]}")
+            File(workDir, "${input?.name?.substringBeforeLast('.') ?: "output"}_${outputs.size + 1}.${m.groupValues[1]}")
                 .also { outputs += it }.absolutePath
         }.let { if (input != null) it.replace("{in}", input.uri.toString()) else it }
 
@@ -172,17 +192,22 @@ class JobRunner(
         if (!busy) _state.value = JobState.Idle
     }
 
-    fun prewarm() = engine.prewarm()
-    fun releasePrewarm() = engine.releasePrewarm()
-
     private fun launchJob(title: String, block: suspend () -> JobState) {
         if (busy) return
         cancelRequested = false
+        timedOut = false
         _log.value = emptyList()
         _state.value = JobState.Running(title, null, false, null, 0.0, null, false)
         job = scope.launch {
             _state.value = try {
-                selfTest.pausedWhile { block() }
+                recovery.join()
+                JobForegroundService.hold(context, onTimeout = { timedOut = true; run?.cancel() }) {
+                    try {
+                        selfTest.pausedWhile { block() }
+                    } finally {
+                        workDir.deleteRecursively()
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -202,7 +227,7 @@ class JobRunner(
         var hwStalled = false
         _state.value = JobState.Running(title, label, hardware, if (expectedUs > 0) 0f else null, 0.0, null, false)
         val run = EngineRun().also { this.run = it }
-        if (cancelRequested) run.cancel() // pressed while the job was still preparing
+        if (cancelRequested || timedOut) run.cancel() // pressed while the job was still preparing
         engine.execute(tool, args, stallTimeoutMs = if (hardware) HW_STALL_MS else SW_STALL_MS, run = run).collect { e ->
             when (e) {
                 is EngineEvent.Log -> _log.update { (it + e.line).takeLast(MAX_LOG) }
@@ -226,6 +251,7 @@ class JobRunner(
         }
         val f = finished
         return when {
+            timedOut -> Result(false, context.getString(R.string.error_time_limit))
             hwStalled -> Result(false, context.getString(R.string.error_hw_not_responding))
             crashed || f == null -> Result(false, context.getString(R.string.error_engine_crashed))
             f.emptyOutput -> Result(false, context.getString(R.string.error_empty_output))

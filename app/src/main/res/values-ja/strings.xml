@@ -111,4 +111,9 @@
     <string name="no_app_to_open">%1$s を開けるアプリがありません</string>
     <string name="load_failed">読み込めませんでした: %1$s</string>
     <string name="load_failed_retry">失敗 · タップで再試行</string>
+    <string name="job_channel">処理中のジョブ</string>
+    <string name="job_running">FFmpeg を実行中</string>
+    <string name="error_time_limit">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)</string>
+    <string name="error_interrupted">アプリが終了したため、前回のジョブは中断されました。途中までの出力は削除しました</string>
+    <string name="busy">実行中のジョブが終わるまでお待ちください</string>
 </resources>

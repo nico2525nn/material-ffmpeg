@@ -42,7 +42,8 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
     private val entries: List<Entry> by lazy {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
             it.isEncoder && it.isHardwareAccelerated && !it.isSoftwareOnly && !it.isAlias &&
-                !it.name.startsWith("c2.android.") && !it.name.startsWith("OMX.google.")
+                !it.name.startsWith("c2.android.") && !it.name.startsWith("OMX.google.") &&
+                !it.name.endsWith(".cq") // Qualcomm's variant for the tiles of HEIC images; it cannot encode video
         }.flatMap { info ->
             VideoCodec.entries.mapNotNull { codec ->
                 info.supportedTypes.firstOrNull { it.equals(codec.mime, ignoreCase = true) }?.let { Entry(info, codec, it) }

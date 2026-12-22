@@ -34,12 +34,12 @@ internal data class RunResult(
     val lastProgress get() = events.filterIsInstance<EngineEvent.ProgressUpdate>().lastOrNull()?.progress
 }
 
-/** Runs headlessly (foreground = false) and also writes the log to logcat with the MffDev tag */
+/** Runs a command and also writes the log to logcat with the MffDev tag */
 internal suspend fun run(command: String, stallTimeoutMs: Long = 0, run: EngineRun = EngineRun(), onEvent: (EngineEvent) -> Unit = {}): RunResult {
     val (tool, args) = parse(command)
     Log.i(TAG, "RUN $tool $args")
     val started = System.nanoTime()
-    val events = EngineClient.get(context).execute(tool, args, stallTimeoutMs = stallTimeoutMs, foreground = false, run = run)
+    val events = EngineClient.get(context).execute(tool, args, stallTimeoutMs = stallTimeoutMs, run = run)
         .onEach {
             onEvent(it)
             if (it is EngineEvent.Log) Log.i(TAG, it.line)

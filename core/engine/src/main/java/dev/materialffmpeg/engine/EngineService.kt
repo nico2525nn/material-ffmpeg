@@ -1,21 +1,14 @@
 package dev.materialffmpeg.engine
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.os.PowerManager
 import android.os.Process
-import android.util.Log
-import androidx.core.app.NotificationCompat
 import android.os.RemoteException
+import android.util.Log
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,14 +18,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * - Runs only one job per process. fftools keeps global state, so the whole process
  *   exits after a job to reset it.
- * - While a job runs: foreground service + PARTIAL_WAKE_LOCK.
+ * - Bound only. The client keeps the process important (a foreground service for long jobs), and when the client dies
+ *   this process goes with it: nobody else could publish or delete the output.
  */
 class EngineService : Service() {
 
     private val used = AtomicBoolean(false)
     private val running = AtomicBoolean(false)
     private val main = Handler(Looper.getMainLooper())
-    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -41,17 +34,6 @@ class EngineService : Service() {
     }
 
     override fun onBind(intent: Intent): IBinder = binder
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startAsForeground()
-        return START_NOT_STICKY
-    }
-
-    // Android 15+: hit the 6-hour limit of mediaProcessing / dataSync
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        Log.w(TAG, "foreground service timeout (type=$fgsType), cancelling")
-        cancel(graceful = true)
-    }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -67,7 +49,11 @@ class EngineService : Service() {
         ) {
             check(used.compareAndSet(false, true)) { ALREADY_USED }
             running.set(true)
-            acquireWakeLock()
+            // Throws if the client is already gone; then the tool is not started
+            callback.asBinder().linkToDeath({
+                Log.w(TAG, "the client died, stopping")
+                Process.killProcess(Process.myPid())
+            }, 0)
             // FFmpeg's main can use a lot of stack, so run it on a dedicated thread
             Thread(null, { runJob(tool, args, withProgress, stallTimeoutMs, callback) }, "mff-tool", 64L shl 20)
                 .start()
@@ -159,14 +145,9 @@ class EngineService : Service() {
         running.set(false)
         val errors = (engineErrors.toList() + FfmpegNative.nativeErrors()?.toString(Charsets.UTF_8)?.lines().orEmpty()).takeIf { it.isNotEmpty() }
         safe { cb.onFinished(rc, emptyOutput, errors?.joinToString("\n")) }
-        releaseWakeLock()
-        main.post {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            // Exit the process after onFinished (oneway) is delivered.
-            // Do not wait for bound clients (they expect the process to die).
-            main.postDelayed({ Process.killProcess(Process.myPid()) }, EXIT_DELAY_MS)
-        }
+        // Exit the process after onFinished (oneway) is delivered.
+        // Do not wait for bound clients (they expect the process to die).
+        main.postDelayed({ Process.killProcess(Process.myPid()) }, EXIT_DELAY_MS)
     }
 
     /**
@@ -204,42 +185,8 @@ class EngineService : Service() {
         if (line.size() > 0) onLine(line.toString(Charsets.UTF_8))
     }
 
-    private fun startAsForeground() {
-        val nm = getSystemService(NotificationManager::class.java)
-        // Creating it again only updates the name (follows the current language)
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, getString(R.string.mff_engine_channel), NotificationManager.IMPORTANCE_LOW),
-        )
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(getString(R.string.mff_engine_running))
-            .setOngoing(true)
-            .setProgress(0, 0, true)
-            .build()
-        // mediaProcessing on Android 15+, dataSync below (minSdk 29, so the typed API is used directly)
-        val type = if (Build.VERSION.SDK_INT >= 35) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        }
-        startForeground(NOTIFICATION_ID, notification, type)
-    }
-
-    private fun acquireWakeLock() {
-        val pm = getSystemService(PowerManager::class.java)
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "materialffmpeg:engine").apply {
-            setReferenceCounted(false)
-            acquire(WAKE_LOCK_MAX_MS)
-        }
-    }
-
-    private fun releaseWakeLock() {
-        wakeLock?.takeIf { it.isHeld }?.release()
-        wakeLock = null
-    }
-
     /**
-     * Keep the job running to the end even if the UI process died first (DeadObjectException).
+     * The client can die at any moment (DeadObjectException); linkToDeath above ends this process then.
      * Only binder failures are expected here; anything else is a bug and must not be hidden.
      */
     private inline fun safe(block: () -> Unit) {
@@ -249,11 +196,8 @@ class EngineService : Service() {
     internal companion object {
         const val TAG = "MffEngine"
         const val ALREADY_USED = "engine process already used"
-        private const val CHANNEL_ID = "engine"
-        private const val NOTIFICATION_ID = 1
         const val GRACEFUL_TIMEOUT_MS = 5_000L
         private const val READER_JOIN_MS = 2_000L
         private const val EXIT_DELAY_MS = 200L
-        private const val WAKE_LOCK_MAX_MS = 6 * 60 * 60 * 1000L
     }
 }

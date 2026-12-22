@@ -7,7 +7,6 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
-import androidx.core.content.ContextCompat
 import dev.materialffmpeg.engine.EngineRun.State
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -34,10 +33,9 @@ class EngineClient private constructor(context: Context) {
     /**
      * Runs a tool and emits log, progress and exit as events. To stop a run and still get its result, use [run].
      * Cancelling the collection kills the process, because nobody would receive the result.
+     * The engine is only as important to Android as the calling process: hold a foreground service for long jobs.
      *
      * @param stallTimeoutMs emit [EngineEvent.Stalled] when progress does not advance for this long (0 = off)
-     * @param foreground true runs as a foreground service (continues after the app is closed).
-     *   false runs only while bound (for headless runs such as instrumentation tests).
      * @param run handle to cancel this run; use a new one for each call
      */
     fun execute(
@@ -45,7 +43,6 @@ class EngineClient private constructor(context: Context) {
         args: List<String>,
         withProgress: Boolean = true,
         stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
-        foreground: Boolean = true,
         run: EngineRun = EngineRun(),
     ): Flow<EngineEvent> = callbackFlow {
         mutex.lock()
@@ -98,7 +95,6 @@ class EngineClient private constructor(context: Context) {
                     val engine = IEngine.Stub.asInterface(binder)
                     try {
                         val started = run.start(engine) {
-                            if (foreground) ContextCompat.startForegroundService(app, intent)
                             engine.execute(tool.id, args.toTypedArray(), withProgress, stallTimeoutMs, callback)
                         }
                         if (!started && run.end() != State.ENDED) {
@@ -112,7 +108,7 @@ class EngineClient private constructor(context: Context) {
 
                 override fun onServiceDisconnected(name: ComponentName) = Unit
             }
-            if (!app.bindService(intent, conn, Context.BIND_AUTO_CREATE)) {
+            if (!app.bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)) {
                 close(IllegalStateException("failed to bind EngineService"))
             }
         } catch (e: Throwable) {

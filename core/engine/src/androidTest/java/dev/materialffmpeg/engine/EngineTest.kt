@@ -102,7 +102,7 @@ class EngineTest {
     fun abandonedRunDoesNotBlockTheNext() = runBlocking {
         val args = "-re -f lavfi -i testsrc2=s=320x240:r=0.05 -t 60 -f null -".split(" ")
         val job = launch {
-            EngineClient.get(context).execute(Tool.FFMPEG, args, foreground = false).collect { e ->
+            EngineClient.get(context).execute(Tool.FFMPEG, args).collect { e ->
                 if (e is EngineEvent.Log && "Press [q]" in e.line || e is EngineEvent.ProgressUpdate) this@launch.cancel()
             }
         }

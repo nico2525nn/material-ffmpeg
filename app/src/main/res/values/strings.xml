@@ -115,4 +115,9 @@
     <string name="no_app_to_open">No app can open %1$s files</string>
     <string name="load_failed">Could not load: %1$s</string>
     <string name="load_failed_retry">Failed · tap to retry</string>
+    <string name="job_channel">Running jobs</string>
+    <string name="job_running">Running FFmpeg</string>
+    <string name="error_time_limit">Android stopped the job: apps may work in the background for 6 hours a day at most</string>
+    <string name="error_interrupted">The last job was interrupted because the app was closed. Its unfinished output was deleted</string>
+    <string name="busy">Wait for the current job to finish</string>
 </resources>

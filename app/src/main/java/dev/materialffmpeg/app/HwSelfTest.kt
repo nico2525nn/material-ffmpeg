@@ -49,10 +49,18 @@ class HwSelfTest(
         synchronized(lock) {
             wanted = true
             if (holds > 0 || job?.isActive == true) return
-            val tests = catalog.pendingTests()
-            if (tests.isEmpty()) { wanted = false; return }
-            job = scope.launch { runAll(tests) }
+            if (catalog.pendingTests().isEmpty()) { wanted = false; return }
+            val previous = job
+            job = scope.launch {
+                previous?.join() // a cancelled one may still be cleaning up
+                runAll(catalog.pendingTests())
+            }
         }
+    }
+
+    /** Stops until the next [start]. In the background Android may freeze the app, which looks like a hung encoder */
+    fun stop() {
+        synchronized(lock) { wanted = false; job }?.cancel()
     }
 
     /** Runs [block] with the engine to itself: the self-test pauses before and resumes after */
@@ -81,7 +89,7 @@ class HwSelfTest(
         } catch (e: CancellationException) {
             throw e // paused: the remaining tests run on resume
         } catch (e: Exception) {
-            // The engine itself is unusable (bind failure, background start refused, ...). Nothing is recorded,
+            // The engine itself is unusable (bind failure etc.). Nothing is recorded,
             // so the remaining combinations are tried again later instead of being marked as failed
             Log.e(TAG, "HW self-test aborted", e)
             synchronized(lock) { wanted = false }
