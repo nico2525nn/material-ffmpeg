@@ -183,7 +183,11 @@ class JobRunner(
         // ffprobe reports no progress
         val result = execute(JobKind.COMMAND, program, false, tool, args, expectedUs = if (tool == Tool.FFMPEG) info?.durationUs ?: 0 else 0)
         if (cancelRequested) return@launchJob JobState.Idle
-        if (!result.succeeded && !result.partial) return@launchJob JobState.Failed(JobKind.COMMAND, result.message)
+        if (!result.succeeded && !result.partial) {
+            val blocked = LocalNetworkPermission.isMissingFor(context, args)
+            return@launchJob JobState.Failed(JobKind.COMMAND,
+                if (blocked) context.getString(R.string.error_local_network) + "\n" + result.message else result.message)
+        }
 
         _state.value = JobState.Running(JobKind.COMMAND, null, false, null, 0.0, null, false, saving = true)
         val size = workDir.walk().filter { it.isFile }.sumOf { it.length() }

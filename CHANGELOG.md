@@ -18,9 +18,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - SVT-AV1 with CBR
   - some audio bitrates, channels and sample rates, and 5.1 audio to Opus
   - encoders marked experimental
+- Copying most PCM formats to MOV and WAV was refused although it works
 - Subtitles were dropped without a word. They are kept where the container can hold them. The app says when subtitles, tracks or covers are left out
 - iPhone videos with a spatial audio track failed with the default settings
 - Command screen: input names with spaces or quotes broke `{out.ext}`, and only the playlist of HLS and DASH outputs was saved
+- Android 17: commands could not reach the local network (cameras, NAS, streams at home). The app asks for the permission when a command uses such an address
 - HDR and wide-gamut colors: wrong tags with HW encoders, and failures when the source was only partly tagged
 - Times were written with the digits of the device language, which FFmpeg does not understand
 - "Retry with SW encoder" lost the settings and showed up for full storage as well
@@ -30,7 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- The download is half as large (32 MB instead of 65 MB for arm64). Installed, the app takes about 30 MB more
+- The download is less than half as large (30 MB instead of 65 MB for arm64). Installed, the app takes about 25 MB more
 - When Android's limit of 6 hours a day in the background ends a job, the app tries to save the part finished until then
 - The app restores the input, the settings and the command after Android closed it
 - The permission for the progress notification is asked for when a job starts

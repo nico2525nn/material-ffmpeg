@@ -87,10 +87,20 @@ private fun App(vm: MainViewModel) {
     // Asks for the progress notification permission (Android 13+) when a job starts. Jobs run even if denied
     val context = LocalContext.current
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    val askNotifications = {
-        if (Build.VERSION.SDK_INT >= 33 &&
+    val notificationsMissing = {
+        Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val askNotifications = { if (notificationsMissing()) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    // This one has to be answered first. When it is denied, the command runs anyway and its failure says why
+    val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.runCommand() }
+    val runCommand = {
+        if (LocalNetworkPermission.isMissingFor(context, vm.commandArguments())) {
+            localNetwork.launch(listOfNotNull(LocalNetworkPermission.NAME, Manifest.permission.POST_NOTIFICATIONS.takeIf { notificationsMissing() }).toTypedArray())
+        } else {
+            askNotifications()
+            vm.runCommand()
+        }
     }
 
     AnimatedContent(targetState = screen, label = "screen") { target ->
@@ -102,7 +112,7 @@ private fun App(vm: MainViewModel) {
                 job = job,
                 log = log,
                 onPick = pickMedia,
-                onRun = { askNotifications(); vm.runCommand() },
+                onRun = runCommand,
                 onCancel = vm::cancel,
                 onBack = { screen = Screen.Home },
             )

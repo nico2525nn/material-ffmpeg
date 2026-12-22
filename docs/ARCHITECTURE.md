@@ -60,7 +60,7 @@ Objects are wired by hand in `MaterialFfmpegApp`. `minSdk` is 29, so `RELATIVE_P
 - When the UI process dies anyway (crash, force stop), the engine exits as well. At the next start, `JobRunner` deletes what was left behind and says that the job was interrupted.
 - Android 15+ allows 6 hours a day in the background. When that is used up, FFmpeg is stopped with SIGINT and gets 10 minutes to finish the file, which is then saved. Android may freeze the app before that.
 - **Builder screen**: the output is a MediaStore entry (`Movies/MaterialFFmpeg`, `Music/MaterialFFmpeg`) with `IS_PENDING=1`, which FFmpeg writes through `content://`. It is published on success and deleted otherwise.
-- **Command screen**: `{in}` is the URI of the chosen file, `{out.ext}` a file in the cache. The command is split into arguments before they are filled in. On success everything written there goes to `Download/MaterialFFmpeg`; sets of files (HLS, DASH) get a folder of their own and keep their names.
+- **Command screen**: `{in}` is the URI of the chosen file, `{out.ext}` a file in the cache. The command is split into arguments before they are filled in. On success everything written there goes to `Download/MaterialFFmpeg`; sets of files (HLS, DASH) get a folder of their own and keep their names. When the command contains a local address, `ACCESS_LOCAL_NETWORK` is asked for before it runs (Android 17+).
 - **HW encoder hangs**: a job is ended when nothing advances for 15 s in the middle of an encode, 60 s before its first frame, or 120 s near its end. The second pass of `+faststart`, which rewrites the whole file without any progress, does not count. A retry with the SW encoder is offered, never done silently.
 
 ### `content://`
@@ -157,7 +157,7 @@ Always set: `-codec_name` (to pin the implementation) and `-operating_rate 240` 
 
 - The app is GPLv3. FFmpeg is configured with `--enable-gpl --enable-version3`, never with `--enable-nonfree`; libfdk-aac is not included.
 - `THIRD_PARTY_NOTICES.txt` lists the bundled software and its license texts, including code of other projects inside the libraries. `scripts/gen-third-party-notices.py` generates it from the sources of the build and fails when the versions do not match. It is shown under "Licenses" in the app.
-- Releases have an APK per ABI and a universal one, shrunk with R8 and signed. The native library is compressed in the APK: that halves the download, and takes about 30 MB more once installed.
+- Releases have an APK per ABI and a universal one, shrunk with R8 and signed. The native library is compressed in the APK: that halves the download, and takes about 25 MB more once installed.
 - The build runs under `/work` in a container and rewrites paths with `-ffile-prefix-map`, so no paths of the build machine are in the binaries.
 
 ## 8. Test devices

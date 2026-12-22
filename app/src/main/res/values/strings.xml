@@ -122,6 +122,7 @@
     <string name="busy">Wait for the current job to finish</string>
     <string name="error_time_limit_saved">Android stopped the job: apps may work in the background for 6 hours a day at most. The part finished until then was saved</string>
     <string name="error_no_input">Choose a file for {in} first</string>
+    <string name="error_local_network">Android blocks the local network. Allow “Nearby devices” for this app in the settings</string>
     <string name="error_unsupported_link">Only files can be opened</string>
     <string name="problem_invalid_field">Correct the marked field</string>
     <string name="note_subtitles_dropped">%1$s cannot hold these subtitles, they are left out: %2$s</string>

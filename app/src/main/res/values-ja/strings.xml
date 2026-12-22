@@ -118,6 +118,7 @@
     <string name="busy">実行中のジョブが終わるまでお待ちください</string>
     <string name="error_time_limit_saved">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。そこまでの分は保存しました</string>
     <string name="error_no_input">{in} に使うファイルを先に選んでください</string>
+    <string name="error_local_network">Android がローカルネットワークへの接続を止めています。設定でこのアプリに「付近のデバイス」を許可してください</string>
     <string name="error_unsupported_link">開けるのはファイルだけです</string>
     <string name="problem_invalid_field">印の付いた欄を直してください</string>
     <string name="note_subtitles_dropped">%1$s に入らない字幕は省かれます: %2$s</string>

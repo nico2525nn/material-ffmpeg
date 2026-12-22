@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.materialffmpeg.command.CommandLine
+import dev.materialffmpeg.command.CommandTemplate
 import dev.materialffmpeg.preset.AudioSettings
 import dev.materialffmpeg.preset.CommandBuilder
 import dev.materialffmpeg.preset.EncoderEntry
@@ -265,6 +266,13 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** Edits the generated command in the command screen */
     fun editInCommand() {
         preview.value?.let { command.value = it.command }
+    }
+
+    /** What the command consists of, with the placeholders as they are */
+    fun commandArguments(): List<String> = try {
+        CommandTemplate(command.value).arguments(null) { "" }
+    } catch (_: CommandLine.ParseException) {
+        emptyList() // running it reports the error
     }
 
     fun runCommand() {
