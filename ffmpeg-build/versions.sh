@@ -9,7 +9,7 @@ FFMPEG_SHA256="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 NDK_VERSION="30.0.16248370"
 
 # Match the app's minSdk
-ANDROID_API=26
+ANDROID_API=29
 
 # External libraries: name  URL  SHA256  (the extracted directory is detected automatically)
 X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55   # stable branch

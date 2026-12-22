@@ -96,4 +96,3 @@ Applied in order to the freshly extracted source. Changing a patch re-extracts t
 
 - LTO
 - Add when needed: libjxl, whisper, ...
-- Match `ANDROID_API` (26) in `versions.sh` to the app's minSdk (29) the next time FFmpeg is rebuilt
