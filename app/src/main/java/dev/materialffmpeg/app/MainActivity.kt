@@ -1,11 +1,13 @@
 package dev.materialffmpeg.app
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -31,7 +33,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) handle(intent)
+        // Opened again from the recent apps, the activity gets its old intent; the file may be long gone
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents) handle(intent)
         setContent { AppTheme { App(vm) } }
     }
 
@@ -60,7 +64,12 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.data
             else -> null
         }
-        uri?.let(vm::open)
+        when (uri?.scheme) {
+            null -> Unit
+            ContentResolver.SCHEME_CONTENT -> vm.open(uri)
+            // Any app can send an intent, and FFmpeg would open http: and files private to this app as well
+            else -> Toast.makeText(this, R.string.error_unsupported_link, Toast.LENGTH_LONG).show()
+        }
     }
 }
 
@@ -75,7 +84,7 @@ private fun App(vm: MainViewModel) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::open) }
     val pickMedia = { pick.launch(arrayOf("video/*", "audio/*", "image/*", "application/octet-stream")) }
 
-    // Ask for the progress notification permission (Android 13+) once, at the first job. Jobs run even if denied
+    // Asks for the progress notification permission (Android 13+) when a job starts. Jobs run even if denied
     val context = LocalContext.current
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val askNotifications = {
@@ -103,7 +112,9 @@ private fun App(vm: MainViewModel) {
                 input = input,
                 job = job,
                 onPick = pickMedia,
-                onCommand = { askNotifications(); screen = Screen.Command },
+                onRun = { askNotifications(); vm.run() },
+                onRetry = { askNotifications(); vm.retryWithSoftware(it) },
+                onCommand = { screen = Screen.Command },
                 onLicense = { screen = Screen.License },
             )
         }

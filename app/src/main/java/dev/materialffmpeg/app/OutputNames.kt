@@ -1,5 +1,6 @@
 package dev.materialffmpeg.app
 
+import dev.materialffmpeg.command.CommandTemplate
 import dev.materialffmpeg.preset.MediaKind
 import dev.materialffmpeg.preset.OutputSettings
 import dev.materialffmpeg.preset.VideoSettings
@@ -14,5 +15,5 @@ fun outputFileName(inputName: String, settings: OutputSettings, ext: String, kin
         is VideoSettings.Custom -> v.encoder
         else -> if (kind == MediaKind.AUDIO) "audio" else "remux"
     }
-    return "${inputName.substringBeforeLast('.')}_$tag.$ext"
+    return "${CommandTemplate.baseName(inputName)}_$tag.$ext"
 }

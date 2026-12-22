@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  */
 class CompatibilityTest {
 
-    private val builder = CommandBuilder { _, _, _, _, _ -> null }
+    private val builder = CommandBuilder { _, _, _, _ -> null }
 
     @Test
     fun defaultsRunInEveryContainer() = check(

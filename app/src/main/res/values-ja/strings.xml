@@ -80,8 +80,8 @@
     <string name="problem_no_streams">出力するストリームがありません</string>
     <string name="problem_cannot_copy">%1$s に %2$s はコピーできません</string>
     <string name="problem_not_allowed">%1$s に %2$s は入りません</string>
-    <string name="problem_end_before_start">終了が開始より前です</string>
-    <string name="problem_no_ten_bit">%1$s はこの端末で 10bit を出せません</string>
+    <string name="problem_end_before_start">終了は開始より後にしてください</string>
+    <string name="problem_no_ten_bit">%1$s は 10bit を出せません</string>
     <string name="problem_no_hw_encoder">この端末で使える %1$s の HW エンコーダがありません (%2$d×%3$d, %4$s)</string>
     <string name="problem_extra_options">追加オプション: %1$s</string>
     <string name="unterminated_quote">閉じていない %1$s があります</string>
@@ -116,4 +116,12 @@
     <string name="error_time_limit">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)</string>
     <string name="error_interrupted">アプリが終了したため、前回のジョブは中断されました。途中までの出力は削除しました</string>
     <string name="busy">実行中のジョブが終わるまでお待ちください</string>
+    <string name="error_time_limit_saved">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。そこまでの分は保存しました</string>
+    <string name="error_no_input">{in} に使うファイルを先に選んでください</string>
+    <string name="error_timeout">応答がありません。ファイルを利用できない可能性があります</string>
+    <string name="error_unsupported_link">開けるのはファイルだけです</string>
+    <string name="problem_invalid_field">印の付いた欄を直してください</string>
+    <string name="note_subtitles_dropped">%1$s に入らない字幕は省かれます: %2$s</string>
+    <string name="note_audio_undecodable">FFmpeg がデコードできない音声は省かれます: %1$s</string>
+    <string name="note_audio_single">音声は最初の 1 本だけを使います</string>
 </resources>

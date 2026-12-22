@@ -83,8 +83,8 @@
     <string name="problem_no_streams">Nothing to output</string>
     <string name="problem_cannot_copy">%2$s cannot be copied into %1$s</string>
     <string name="problem_not_allowed">%1$s cannot contain %2$s</string>
-    <string name="problem_end_before_start">End is before start</string>
-    <string name="problem_no_ten_bit">%1$s cannot output 10-bit on this device</string>
+    <string name="problem_end_before_start">The end must be after the start</string>
+    <string name="problem_no_ten_bit">%1$s cannot output 10-bit</string>
     <string name="problem_no_hw_encoder">No %1$s HW encoder available on this device (%2$d×%3$d, %4$s)</string>
     <string name="problem_extra_options">Extra options: %1$s</string>
     <string name="unterminated_quote">Unterminated %1$s quote</string>
@@ -120,4 +120,12 @@
     <string name="error_time_limit">Android stopped the job: apps may work in the background for 6 hours a day at most</string>
     <string name="error_interrupted">The last job was interrupted because the app was closed. Its unfinished output was deleted</string>
     <string name="busy">Wait for the current job to finish</string>
+    <string name="error_time_limit_saved">Android stopped the job: apps may work in the background for 6 hours a day at most. The part finished until then was saved</string>
+    <string name="error_no_input">Choose a file for {in} first</string>
+    <string name="error_timeout">No answer. The file may be unavailable</string>
+    <string name="error_unsupported_link">Only files can be opened</string>
+    <string name="problem_invalid_field">Correct the marked field</string>
+    <string name="note_subtitles_dropped">%1$s cannot hold these subtitles, they are left out: %2$s</string>
+    <string name="note_audio_undecodable">Left out, FFmpeg cannot decode it: %1$s</string>
+    <string name="note_audio_single">Only the first audio track is used</string>
 </resources>

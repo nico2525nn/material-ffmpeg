@@ -32,8 +32,10 @@ class MediaStoreOutput(private val context: Context) {
     }
 
     /** Output of the command mode (any format, so it goes to Downloads) */
-    fun createDownload(displayName: String, mime: String): Uri =
-        insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), displayName, mime, "Download/$FOLDER")
+    fun createDownload(displayName: String, mime: String, subfolder: String = ""): Uri = insert(
+        MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), displayName, mime,
+        "Download/$FOLDER" + if (subfolder.isEmpty()) "" else "/$subfolder",
+    )
 
     fun publish(uri: Uri) {
         val rows = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
@@ -61,8 +63,8 @@ class MediaStoreOutput(private val context: Context) {
     private fun pendingIn(collection: Uri): List<Uri> {
         val columns = arrayOf(MediaStore.MediaColumns._ID)
         val where = "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND " +
-            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
-        val values = arrayOf(context.packageName, "%/$FOLDER/")
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" // also in subfolders
+        val values = arrayOf(context.packageName, "%/$FOLDER/%")
         val cursor = if (Build.VERSION.SDK_INT >= 30) {
             resolver.query(collection, columns, Bundle().apply {
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
@@ -76,9 +78,20 @@ class MediaStoreOutput(private val context: Context) {
         return cursor?.use { c -> buildList { while (c.moveToNext()) add(ContentUris.withAppendedId(collection, c.getLong(0))) } }.orEmpty()
     }
 
-    fun copyFrom(file: File, uri: Uri) {
+    /** False when [cancelled] turned true meanwhile */
+    fun copyFrom(file: File, uri: Uri, cancelled: () -> Boolean): Boolean {
         val out = resolver.openOutputStream(uri, "wt") ?: throw IOException("cannot open $uri for writing")
-        out.use { file.inputStream().use { input -> input.copyTo(it, 1 shl 20) } }
+        out.use {
+            file.inputStream().use { input ->
+                val buffer = ByteArray(1 shl 20)
+                while (!cancelled()) {
+                    val n = input.read(buffer)
+                    if (n < 0) return true
+                    out.write(buffer, 0, n)
+                }
+            }
+        }
+        return false
     }
 
     /** Display name and size (for both SAF and MediaStore URIs) */

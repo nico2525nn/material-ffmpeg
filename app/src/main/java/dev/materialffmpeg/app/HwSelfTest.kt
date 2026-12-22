@@ -105,23 +105,22 @@ class HwSelfTest(
         val encoder = VideoEncoder.forCodec(t.codec).first { it.hardware }.ffName
         val args = buildList {
             addAll(listOf("-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=1"))
-            addAll(listOf("-vf", if (t.tenBit) "format=p010le" else "format=yuv420p"))
+            addAll(listOf("-vf", "format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"))
             addAll(listOf("-c:v", encoder, "-codec_name", t.name))
             when (t.mode) {
                 RateMode.CQ -> addAll(listOf("-bitrate_mode", "cq", "-global_quality", "75"))
                 RateMode.CBR -> addAll(listOf("-bitrate_mode", "cbr", "-b:v", "4000k"))
                 else -> addAll(listOf("-bitrate_mode", "vbr", "-b:v", "4000k"))
             }
-            if (t.tenBit) addAll(listOf("-profile:v", "main10"))
             addAll(listOf("-operating_rate", "240", "-g", "60"))
-            addAll(listOf("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"))
             addAll(listOf("-f", "mp4", out.absolutePath))
         }
         var finished: EngineEvent.Finished? = null
         var stalled = false
         var crashed = false
         val run = EngineRun()
-        engine.execute(Tool.FFMPEG, args, withProgress = false, stallTimeoutMs = STALL_MS, run = run).collect { e ->
+        // With progress: otherwise the statistics FFmpeg prints twice a second, also when it hangs, count as activity
+        engine.execute(Tool.FFMPEG, args, stallTimeoutMs = STALL_MS, run = run).collect { e ->
             when (e) {
                 is EngineEvent.Stalled -> { stalled = true; run.cancel(graceful = false) }
                 is EngineEvent.Finished -> finished = e

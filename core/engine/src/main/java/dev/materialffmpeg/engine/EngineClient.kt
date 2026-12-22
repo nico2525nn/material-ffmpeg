@@ -9,13 +9,17 @@ import android.os.RemoteException
 import android.util.Log
 import dev.materialffmpeg.engine.EngineRun.State
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 
 /**
  * Client that calls FFmpeg in the :engine process from the UI process.
@@ -48,15 +52,29 @@ class EngineClient private constructor(context: Context) {
         mutex.lock()
         var conn: ServiceConnection? = null
         var death: CompletableDeferred<Unit>? = null
+        var startTimeout: Job? = null
         try {
             previousDeath?.let { withTimeoutOrNull(PREVIOUS_EXIT_TIMEOUT_MS) { it.await() } }
             val processDeath = CompletableDeferred<Unit>()
             death = processDeath
             previousDeath = processDeath
 
+            // Does not wait for the engine, which may never answer
+            run.onCancelledBeforeStart {
+                if (run.end() != State.ENDED) {
+                    trySend(EngineEvent.CancelledBeforeStart)
+                    close()
+                }
+            }
+            // onServiceConnected never comes when the process dies while starting (missing library, full storage)
+            startTimeout = launch {
+                delay(START_TIMEOUT_MS)
+                if (!run.wasStarted && run.end() != State.ENDED) close(IOException("the engine did not start"))
+            }
+
             val callback = object : IJobCallback.Stub() {
-                override fun onLog(stream: Int, line: String) {
-                    trySend(EngineEvent.Log(LogStream.of(stream), line))
+                override fun onLog(stream: Int, lines: Array<String>) {
+                    lines.forEach { trySend(EngineEvent.Log(LogStream.of(stream), it)) }
                 }
 
                 override fun onProgress(
@@ -94,12 +112,9 @@ class EngineClient private constructor(context: Context) {
                     }
                     val engine = IEngine.Stub.asInterface(binder)
                     try {
-                        val started = run.start(engine) {
+                        // Not started when it was cancelled or given up meanwhile; the flow is closed then
+                        run.start(engine) {
                             engine.execute(tool.id, args.toTypedArray(), withProgress, stallTimeoutMs, callback)
-                        }
-                        if (!started && run.end() != State.ENDED) {
-                            trySend(EngineEvent.CancelledBeforeStart)
-                            close()
                         }
                     } catch (e: Exception) {
                         close(e)
@@ -116,6 +131,7 @@ class EngineClient private constructor(context: Context) {
         }
 
         awaitClose {
+            startTimeout?.cancel() // the flow only completes with it
             if (run.end() == State.STARTED) run.kill()
             // The process only exits after a job. Without one, the next run must not wait for its death
             if (!run.wasStarted) death?.complete(Unit)
@@ -157,6 +173,8 @@ class EngineClient private constructor(context: Context) {
     companion object {
         /** Longer than a graceful cancel can take, or the next run would bind to a process that is already used */
         private const val PREVIOUS_EXIT_TIMEOUT_MS = EngineService.GRACEFUL_TIMEOUT_MS + 2_000L
+        /** Normally about a second; the first start after an update takes longer on slow devices */
+        private const val START_TIMEOUT_MS = 20_000L
         const val DEFAULT_STALL_TIMEOUT_MS = 30_000L
 
         @Volatile private var instance: EngineClient? = null

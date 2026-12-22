@@ -12,7 +12,7 @@ It is a command builder for advanced users: assemble ffmpeg commands with a GUI,
 - **FFmpeg 9.1 + 44 external libraries**, built from source (x264 / x265 / SVT-AV1 / libaom / VVenC / dav1d / libvpx / Opus / LAME / libass / OpenSSL / SRT / libvmaf and more; see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for the full list)
 - FFmpeg runs inside the app through JNI, in a dedicated process (`:engine`). MediaCodec (HW codecs) and direct `content://` input/output are supported. A crash in FFmpeg does not take down the UI
 - **Command builder**: input (ffprobe info) → output (container, video, audio, range, extra options) → generated command → run, all on one screen
-  - For video, pick H.264 / HEVC / AV1 / VP9 with a HW or SW encoder and set the preset, rate control (CRF / CQ / VBR / CBR), resolution, fps and 10-bit
+  - For video, pick H.264 / HEVC / AV1 / VP9 with a HW or SW encoder and set the preset, rate control (CRF / CQ / VBR / CBR), resolution, fps and 10-bit (SW encoders only: FFmpeg gives HW encoders 8-bit frames)
   - "Other encoders…" lets you pick **any encoder** in the build (`ffmpeg -encoders`)
   - Set each encoder's **AVOptions** (`ffmpeg -h encoder=name`) through a form
   - Copy the generated command, or edit it and run it
@@ -25,10 +25,10 @@ It is a command builder for advanced users: assemble ffmpeg commands with a GUI,
 
 ## HW encoder self-test
 
-What a device claims about its MediaCodec HW encoders and what actually works from FFmpeg can differ (for example, HEVC on the Xperia 5 III claims CQ but fails from FFmpeg). So the app:
+What a device claims about its MediaCodec HW encoders and what actually works from FFmpeg can differ. So the app:
 
-1. Reads the HW encoders (H.264 / HEVC / AV1 / VP9) from `MediaCodecList` with their claimed rate controls, 10-bit support and sizes (software implementations are excluded)
-2. When opened, **checks each untested combination (implementation × rate control, plus 10-bit for HEVC) by actually encoding one second**. While this runs, the video section shows "Testing HW encoders…"
+1. Reads the HW encoders (H.264 / HEVC / AV1 / VP9) from `MediaCodecList` with their claimed rate controls and sizes (software implementations are excluded)
+2. When opened, **checks each untested combination (implementation × rate control) by actually encoding one second**. While this runs, the video section shows "Testing HW encoders…"
 3. Saves the results and tests again after an OS update (drivers may change) or an app update (FFmpeg may change)
 4. Offers only combinations that work at the input resolution and have not failed the test
 5. If a HW encoder still fails or stops responding during a job, offers to run it again with the SW encoder

@@ -66,8 +66,11 @@ enum class VideoEncoder(
             else -> listOf(RateMode.CRF, RateMode.VBR, RateMode.CBR)
         }
 
-    /** Whether 10-bit output may be supported (for HW it depends on the device; ask HardwareEncoders) */
-    val supports10Bit get() = codec != VideoCodec.H264
+    /**
+     * Not with HW: FFmpeg feeds MediaCodec encoders 8-bit frames only. It accepts p010le and -profile:v main10, but
+     * converts to yuv420p first, so the result is 8-bit video labeled Main 10
+     */
+    val supports10Bit get() = !hardware && codec != VideoCodec.H264
 
     companion object {
         fun forCodec(codec: VideoCodec) = entries.filter { it.codec == codec }
@@ -154,7 +157,6 @@ data class HwEncoder(
     val name: String,
     val codec: VideoCodec,
     val modes: Set<RateMode>,
-    val tenBit: Boolean,
     val maxBitrateKbps: Int?,
     /** Self-test: null = not tested yet, true = passed (failed ones are never returned by find) */
     val verified: Boolean?,
@@ -162,5 +164,5 @@ data class HwEncoder(
 
 /** Returns a matching HW encoder, or null (implemented in the app from MediaCodecList) */
 fun interface HardwareEncoders {
-    fun find(codec: VideoCodec, width: Int, height: Int, mode: RateMode?, tenBit: Boolean): HwEncoder?
+    fun find(codec: VideoCodec, width: Int, height: Int, mode: RateMode?): HwEncoder?
 }

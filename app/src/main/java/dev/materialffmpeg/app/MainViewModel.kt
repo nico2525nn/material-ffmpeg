@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.materialffmpeg.command.CommandLine
 import dev.materialffmpeg.preset.AudioSettings
@@ -13,6 +14,7 @@ import dev.materialffmpeg.preset.EncoderEntry
 import dev.materialffmpeg.preset.EncoderHelp
 import dev.materialffmpeg.preset.HwEncoder
 import dev.materialffmpeg.preset.MediaInfo
+import dev.materialffmpeg.preset.Note
 import dev.materialffmpeg.preset.OutputSettings
 import dev.materialffmpeg.preset.Problem
 import dev.materialffmpeg.preset.VideoCodec
@@ -28,18 +30,24 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
-class MainViewModel(app: Application) : AndroidViewModel(app) {
+class MainViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
 
     data class Input(val file: InputFile, val info: MediaInfo? = null, val error: String? = null) {
         val probing get() = info == null && error == null
     }
 
     /** The generated command (with {in} / {out.ext}) and the reasons it cannot run */
-    data class Preview(val command: String, val problems: List<Problem>, val extraOptionsError: CommandLine.ParseException?) {
+    data class Preview(
+        val command: String, val problems: List<Problem>, val notes: List<Note>, val extraOptionsError: CommandLine.ParseException?,
+    ) {
         val runnable get() = problems.isEmpty() && extraOptionsError == null
     }
 
@@ -56,7 +64,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _settings = MutableStateFlow<OutputSettings?>(null)
     val settings: StateFlow<OutputSettings?> = _settings.asStateFlow()
 
-    val command = MutableStateFlow("ffmpeg -i {in} -c:v libx264 -preset veryfast -crf 23 -c:a aac {out.mp4}")
+    val command = saved.getMutableStateFlow("command", "ffmpeg -i {in} -c:v libx264 -preset veryfast -crf 23 -c:a aac {out.mp4}")
+
+    /** Text fields whose text is not valid. Nothing runs meanwhile: the settings still hold the last valid value */
+    private val _invalidFields = MutableStateFlow<Set<String>>(emptySet())
+    val invalidFields: StateFlow<Set<String>> = _invalidFields.asStateFlow()
+
+    fun setFieldValid(field: String, valid: Boolean) = _invalidFields.update { if (valid) it - field else it + field }
 
     /** Rebuild the command when the HW self-test results change */
     val hwTesting = mff.selfTest.running
@@ -67,19 +81,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings ?: return@combine null
         val (extra, extraError) = tokenizeExtra(settings.extraArgs)
         val r = jobs.builder.build(settings, info, "{in}", "{out.${settings.container.ext}}", extra)
-        Preview("ffmpeg " + CommandLine.join(r.args), r.problems, extraError)
+        Preview("ffmpeg " + CommandLine.join(r.args), r.problems, r.notes, extraError)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** Whether this device has a usable HW encoder (judged at the input resolution) */
-    fun hardwareAvailable(codec: VideoCodec): Boolean {
-        val v = _input.value?.info?.video ?: return false
-        return hwFor(codec) != null
-    }
-
-    /** HW encoder usable at the input resolution (rate controls / 10-bit that failed the self-test are excluded) */
-    fun hwFor(codec: VideoCodec): HwEncoder? {
+    /**
+     * HW encoder usable at the output size, which [height] can make smaller than an input that is too large for it.
+     * Rate controls that failed the self-test are excluded
+     */
+    fun hwFor(codec: VideoCodec, height: Int?): HwEncoder? {
         val v = _input.value?.info?.video ?: return null
-        return hwEncoders.find(codec, v.displayWidth, v.displayHeight, v.fps, null, false)
+        val (w, h) = CommandBuilder.outputSize(v, height)
+        return hwEncoders.find(codec, w, h, null)
     }
 
     // --- All encoders (ffmpeg -encoders) and the AVOptions of each ----------------------
@@ -89,7 +101,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _helps = MutableStateFlow<Map<String, EncoderHelp>>(emptyMap())
     val helps: StateFlow<Map<String, EncoderHelp>> = _helps.asStateFlow()
-    private val requested = mutableSetOf<String>()
+    private val requested: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Why loading `-encoders` (key ENCODERS_KEY) or `-h encoder=X` (key X) failed; shown instead of a spinner */
     private val _loadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -117,13 +129,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Switches to any video encoder (keeps resolution and fps) */
-    fun setCustomVideo(encoder: String) = update { s ->
+    fun setCustomVideo(encoder: EncoderEntry) = update { s ->
         val (h, f) = when (val v = s.video) {
             is VideoSettings.Encode -> v.height to v.fps
             is VideoSettings.Custom -> v.height to v.fps
             else -> null to null
         }
-        s.copy(video = VideoSettings.Custom(encoder, height = h, fps = f))
+        s.copy(video = VideoSettings.Custom(encoder.name, encoder.experimental, height = h, fps = f))
     }
 
     fun updateCustomVideo(transform: (VideoSettings.Custom) -> VideoSettings.Custom) = update { s ->
@@ -154,9 +166,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         jobs.dismiss()
+        read(uri, restored = null)
+    }
+
+    /** [restored]: the settings to go on with instead of the defaults, after Android recreated the process */
+    private fun read(uri: Uri, restored: OutputSettings?) {
+        saved[KEY_URI] = uri
         val previous = opening
         opening = viewModelScope.launch(Dispatchers.IO) {
             previous?.cancelAndJoin() // or its result would replace this one
+            jobs.state.first { it !is JobState.Running } // a job can outlive the screen; the engine is busy until then
             val file = try {
                 jobs.describe(uri)
             } catch (e: Exception) {
@@ -171,7 +190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val info = queries.probe(uri)
                 ensureActive()
                 _input.value = Input(file, info = info)
-                _settings.value = CommandBuilder.defaults(info)
+                _settings.value = restored ?: CommandBuilder.defaults(info)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -187,6 +206,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = opening
         opening = viewModelScope.launch {
             previous?.cancelAndJoin() // or the input would come back once it is read
+            saved[KEY_URI] = null
             _input.value = null
             _settings.value = null
         }
@@ -199,21 +219,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val v = _input.value?.info?.video ?: return
         update { s ->
             if (codec == null) return@update s.copy(video = VideoSettings.Copy)
-            val current = s.video as? VideoSettings.Encode
-            if (current?.encoder?.codec == codec) return@update s
-            val encoder = VideoEncoder.forCodec(codec).let { list ->
-                list.firstOrNull { it.hardware && hardwareAvailable(codec) } ?: list.first { !it.hardware }
+            if ((s.video as? VideoSettings.Encode)?.encoder?.codec == codec) return@update s
+            val height = when (val current = s.video) {
+                is VideoSettings.Encode -> current.height
+                is VideoSettings.Custom -> current.height
+                else -> null
             }
-            s.copy(video = CommandBuilder.defaultEncode(encoder, v, current?.height).copy(fps = current?.fps))
+            val encoder = VideoEncoder.forCodec(codec).let { list ->
+                list.firstOrNull { it.hardware && hwFor(codec, height) != null } ?: list.first { !it.hardware }
+            }
+            s.copy(video = CommandBuilder.switchEncoder(s.video, encoder, v))
         }
     }
 
     fun setVideoEncoder(encoder: VideoEncoder) {
         val v = _input.value?.info?.video ?: return
-        update { s ->
-            val current = s.video as? VideoSettings.Encode
-            s.copy(video = CommandBuilder.defaultEncode(encoder, v, current?.height).copy(fps = current?.fps))
-        }
+        update { s -> s.copy(video = CommandBuilder.switchEncoder(s.video, encoder, v)) }
     }
 
     fun updateVideo(transform: (VideoSettings.Encode) -> VideoSettings.Encode) = update { s ->
@@ -229,15 +250,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Never run with the extra options silently dropped; the preview shows the parse error and disables Run
         val (extra, error) = tokenizeExtra(s.extraArgs)
         if (error != null) return
-        jobs.runSettings(input.file, info, s, extra)
+        if (_invalidFields.value.isNotEmpty()) return
+        jobs.runSettings(SettingsJob(input.file, info, s, extra))
     }
 
-    /** After a HW encoder failure: switch to the SW encoder of the same codec and run again */
-    fun retryWithSoftware() {
-        val e = _settings.value?.video as? VideoSettings.Encode ?: return
-        VideoEncoder.forCodec(e.encoder.codec).firstOrNull { !it.hardware }?.let { setVideoEncoder(it) }
+    /** Runs the failed job again, as it was apart from the encoder, whatever was changed on the screen since */
+    fun retryWithSoftware(job: SettingsJob) {
         jobs.dismiss()
-        run()
+        if (_input.value?.file?.uri == job.input.uri) _settings.value = job.settings
+        jobs.runSettings(job)
     }
 
     /** Edits the generated command in the command screen */
@@ -259,8 +280,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         emptyList<String>() to e
     }
 
+    init {
+        val uri = saved.get<Uri>(KEY_URI)
+        val settings = saved.get<String>(KEY_SETTINGS)
+        if (uri != null) read(uri, settings?.let { Json.decodeFromString(OutputSettings.serializer(), it) })
+        viewModelScope.launch {
+            _settings.drop(1).collect { s -> saved[KEY_SETTINGS] = s?.let { Json.encodeToString(OutputSettings.serializer(), it) } }
+        }
+    }
+
     companion object {
         private const val TAG = "MffMain"
         const val ENCODERS_KEY = "-encoders"
+        private const val KEY_URI = "uri"
+        private const val KEY_SETTINGS = "settings"
     }
 }

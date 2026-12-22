@@ -15,6 +15,7 @@ class EngineRun {
     private val lock = Any()
     private var state = State.WAITING
     private var cancelRequested = false
+    private var onCancelled: (() -> Unit)? = null
     private var engine: IEngine? = null
 
     /**
@@ -25,11 +26,21 @@ class EngineRun {
      *   false kills it immediately
      */
     fun cancel(graceful: Boolean = true) {
-        val target = synchronized(lock) {
+        val (target, notify) = synchronized(lock) {
             cancelRequested = true
-            engine.takeIf { state == State.STARTED }
+            engine.takeIf { state == State.STARTED } to onCancelled.takeIf { state == State.WAITING }
         }
         target?.cancelQuietly(graceful)
+        notify?.invoke()
+    }
+
+    /** Calls [block] when the run is cancelled before it started, at once if that already happened */
+    internal fun onCancelledBeforeStart(block: () -> Unit) {
+        val now = synchronized(lock) {
+            onCancelled = block
+            cancelRequested && state == State.WAITING
+        }
+        if (now) block()
     }
 
     /**

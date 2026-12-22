@@ -12,7 +12,6 @@ internal object FfmpegNative {
     }
 
     @JvmStatic external fun nativeInit(appContext: Context)
-    @JvmStatic external fun nativeVersion(): String
     @JvmStatic external fun nativeRedirectStdio(stdoutFd: Int, stderrFd: Int): Boolean
     @JvmStatic external fun nativeCloseStdio()
     @JvmStatic external fun nativeRun(tool: Int, args: Array<String>): Int

@@ -46,9 +46,8 @@ class HwDiagnosticsTest {
         }
         catalog.results.value.forEach { (k, ok) -> Log.i(TAG, "result $k = $ok") }
         for (codec in VideoCodec.entries) {
-            Log.i(TAG, "find $codec 1080p: ${catalog.find(codec, 1920, 1080, 30.0, null, false)}")
-            Log.i(TAG, "find $codec 1080p CQ: ${catalog.find(codec, 1920, 1080, 30.0, RateMode.CQ, false)}")
-            Log.i(TAG, "find $codec 1080p 10bit: ${catalog.find(codec, 1920, 1080, 30.0, RateMode.VBR, true)}")
+            Log.i(TAG, "find $codec 1080p: ${catalog.find(codec, 1920, 1080, null)}")
+            Log.i(TAG, "find $codec 1080p CQ: ${catalog.find(codec, 1920, 1080, RateMode.CQ)}")
         }
         assertTrue(catalog.pendingTests().isEmpty())
     }

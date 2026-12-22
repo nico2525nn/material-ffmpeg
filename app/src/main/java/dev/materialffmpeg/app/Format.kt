@@ -1,12 +1,11 @@
 package dev.materialffmpeg.app
 
-import dev.materialffmpeg.preset.MediaInfo
 import java.util.Locale
 
 /** 1:05 / 1:02:03 */
 fun formatDuration(us: Long): String {
     val s = (us / 1_000_000).coerceAtLeast(0)
-    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    return if (s >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) else String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60)
 }
 
 fun formatSize(bytes: Long): String = when {
@@ -51,16 +50,6 @@ fun dev.materialffmpeg.preset.AudioStream.detail(): String = listOfNotNull(
     language,
 ).joinToString(" · ")
 
-/** e.g. 1920×1080 · H.264 · 1:00 · 80 MB */
-fun MediaInfo.summary(sizeBytes: Long): String = buildList {
-    video?.let {
-        add("${it.displayWidth}×${it.displayHeight}")
-        add(codecName(it.codec) + if (it.isHdr) " HDR" else "")
-    } ?: audio.firstOrNull()?.let { add(codecName(it.codec)) }
-    if (durationUs > 0) add(formatDuration(durationUs))
-    if (sizeBytes > 0) add(formatSize(sizeBytes))
-}.joinToString(" · ")
-
 /** For -ss / -to: 1:02:03.5 / 2:03.25 / 3.5 */
 fun formatTime(us: Long): String {
     val totalMs = us / 1000
@@ -68,23 +57,32 @@ fun formatTime(us: Long): String {
     val m = totalMs / 60_000 % 60
     val sec = totalMs / 1000 % 60
     val ms = totalMs % 1000
-    val frac = if (ms > 0) ".%03d".format(ms).trimEnd('0') else ""
+    val frac = if (ms > 0) String.format(Locale.ROOT, ".%03d", ms).trimEnd('0') else ""
     return when {
-        h > 0 -> "%d:%02d:%02d%s".format(h, m, sec, frac)
-        m > 0 -> "%d:%02d%s".format(m, sec, frac)
+        h > 0 -> String.format(Locale.ROOT, "%d:%02d:%02d%s", h, m, sec, frac)
+        m > 0 -> String.format(Locale.ROOT, "%d:%02d%s", m, sec, frac)
         else -> "$sec$frac"
     }
 }
 
 /** Parses ffmpeg time syntax ([[hh:]mm:]ss[.frac]) into microseconds; null if invalid */
 fun parseTime(text: String): Long? {
-    val parts = text.trim().split(':')
+    val parts = asciiNumber(text).trim().split(':')
     if (parts.size > 3 || parts.any { it.isEmpty() }) return null
     var seconds = 0.0
     for (p in parts) {
         val n = p.toDoubleOrNull() ?: return null
-        if (n < 0) return null
+        if (!p.all { it.isDigit() || it == '.' }) return null // toDouble also takes 1e3, NaN and -0
         seconds = seconds * 60 + n
     }
     return (seconds * 1_000_000).toLong()
 }
+
+/** Keyboards of some languages type their own digits and decimal separators */
+fun asciiNumber(text: String): String = text.map { c ->
+    when {
+        c.isDigit() -> Character.digit(c, 10).digitToChar()
+        c == ',' || c == '\u066B' -> '.'
+        else -> c
+    }
+}.joinToString("")

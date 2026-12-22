@@ -60,8 +60,6 @@ class EngineService : Service() {
         }
 
         override fun cancel(graceful: Boolean) = this@EngineService.cancel(graceful)
-
-        override fun ffmpegVersion(): String = FfmpegNative.nativeVersion()
     }
 
     private fun cancel(graceful: Boolean) {
@@ -85,18 +83,18 @@ class EngineService : Service() {
         val engineErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
         val reportError = { message: String ->
             engineErrors += message
-            safe { cb.onLog(LogStream.STDERR.id, "[engine] $message") }
+            safe { cb.onLog(LogStream.STDERR.id, arrayOf("[engine] $message")) }
         }
         val readers = mutableListOf(
-            pump(out[0], "stdout", reportError) { line ->
+            pump(out[0], "stdout", reportError) { lines ->
                 if (!withProgress) watchdog.advance()
-                safe { cb.onLog(LogStream.STDOUT.id, line) }
+                safe { cb.onLog(LogStream.STDOUT.id, lines.toTypedArray()) }
             },
-            pump(err[0], "stderr", reportError) { line ->
+            pump(err[0], "stderr", reportError) { lines ->
                 if (!withProgress) watchdog.advance()
                 // The exit code can stay 0 even though nothing was encoded (MediaCodec bugs, etc.)
-                if (line.contains("Output file is empty, nothing was encoded")) emptyOutput = true
-                safe { cb.onLog(LogStream.STDERR.id, line) }
+                if (lines.any { "Output file is empty, nothing was encoded" in it }) emptyOutput = true
+                safe { cb.onLog(LogStream.STDERR.id, lines.toTypedArray()) }
             },
         )
 
@@ -112,7 +110,7 @@ class EngineService : Service() {
                     watchdog.observe(p)
                     safe { cb.onProgress(p.frame, p.fps, p.outTimeUs, p.totalSize, p.speed, p.end) }
                 }
-                readers += pump(pipe[0], "progress", reportError, parser::feed)
+                readers += pump(pipe[0], "progress", reportError) { it.forEach(parser::feed) }
             }
         }
         argv.addAll(args)
@@ -145,44 +143,45 @@ class EngineService : Service() {
         running.set(false)
         val errors = (engineErrors.toList() + FfmpegNative.nativeErrors()?.toString(Charsets.UTF_8)?.lines().orEmpty()).takeIf { it.isNotEmpty() }
         safe { cb.onFinished(rc, emptyOutput, errors?.joinToString("\n")) }
-        // Exit the process after onFinished (oneway) is delivered.
+        // onFinished has returned. The delay lets the main thread see the unbind first.
         // Do not wait for bound clients (they expect the process to die).
         main.postDelayed({ Process.killProcess(Process.myPid()) }, EXIT_DELAY_MS)
     }
 
     /**
-     * Starts a thread that reads the pipe and calls [onLine] for each line ended by \n or \r.
+     * Starts a thread that reads the pipe and calls [onLines] with the lines (ended by \n or \r) of each read.
      * A read error is not treated as EOF: it is logged and reported through [onError], then the reader stops.
      */
-    private fun pump(read: ParcelFileDescriptor, name: String, onError: (String) -> Unit, onLine: (String) -> Unit): Thread =
+    private fun pump(read: ParcelFileDescriptor, name: String, onError: (String) -> Unit, onLines: (List<String>) -> Unit): Thread =
         Thread({
             try {
-                ParcelFileDescriptor.AutoCloseInputStream(read).use { input -> readLines(input, onLine) }
+                ParcelFileDescriptor.AutoCloseInputStream(read).use { input -> readLines(input, onLines) }
             } catch (e: IOException) {
                 Log.e(TAG, "reading $name failed", e)
                 onError("reading $name failed: $e (the rest of $name is lost)")
             }
         }, "mff-$name").apply { start() }
 
-    private fun readLines(input: InputStream, onLine: (String) -> Unit) {
+    private fun readLines(input: InputStream, onLines: (List<String>) -> Unit) {
         val buf = ByteArray(8192)
         val line = java.io.ByteArrayOutputStream()
+        val lines = mutableListOf<String>()
+        fun endLine() {
+            if (line.size() > 0) lines += line.toString(Charsets.UTF_8)
+            line.reset()
+        }
         while (true) {
             val n = input.read(buf)
             if (n < 0) break
             for (i in 0 until n) {
-                val b = buf[i]
-                if (b == '\n'.code.toByte() || b == '\r'.code.toByte()) {
-                    if (line.size() > 0) {
-                        onLine(line.toString(Charsets.UTF_8))
-                        line.reset()
-                    }
-                } else {
-                    line.write(b.toInt())
-                }
+                if (buf[i] == '\n'.code.toByte() || buf[i] == '\r'.code.toByte()) endLine() else line.write(buf[i].toInt())
+                if (line.size() >= MAX_LINE_BYTES) endLine() // a binder call takes 1 MB at most
             }
+            if (lines.isNotEmpty()) onLines(lines.toList())
+            lines.clear()
         }
-        if (line.size() > 0) onLine(line.toString(Charsets.UTF_8))
+        endLine()
+        if (lines.isNotEmpty()) onLines(lines)
     }
 
     /**
@@ -198,6 +197,7 @@ class EngineService : Service() {
         const val ALREADY_USED = "engine process already used"
         const val GRACEFUL_TIMEOUT_MS = 5_000L
         private const val READER_JOIN_MS = 2_000L
+        private const val MAX_LINE_BYTES = 64 * 1024
         private const val EXIT_DELAY_MS = 200L
     }
 }

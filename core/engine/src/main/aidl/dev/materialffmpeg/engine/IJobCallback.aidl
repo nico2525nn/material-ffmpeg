@@ -1,8 +1,12 @@
 package dev.materialffmpeg.engine;
 
-oneway interface IJobCallback {
-    /** stream: 1 = stdout, 2 = stderr */
-    void onLog(int stream, String line);
+/**
+ * Not oneway on purpose: oneway calls are dropped when the receiver falls behind (ffprobe -show_frames, -v debug), which
+ * lost log lines and could even lose onFinished. Blocking slows the tool down instead.
+ */
+interface IJobCallback {
+    /** stream: 1 = stdout, 2 = stderr. The lines read at once, to save calls */
+    void onLog(int stream, in String[] lines);
 
     void onProgress(long frame, double fps, long outTimeUs, long totalSize, double speed, boolean end);
 

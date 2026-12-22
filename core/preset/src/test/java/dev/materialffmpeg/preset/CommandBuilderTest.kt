@@ -21,10 +21,10 @@ class CommandBuilderTest {
             "format":{"format_name":"$format","duration":"60.5","size":"80000000","bit_rate":"10500000"}}""")
     }
 
-    private val qti = CommandBuilder { codec, _, _, mode, tenBit ->
+    private val qti = CommandBuilder { codec, _, _, mode ->
         when {
             codec != VideoCodec.HEVC || mode == RateMode.CQ -> null
-            else -> HwEncoder("c2.qti.hevc.encoder", codec, setOf(RateMode.VBR, RateMode.CBR), true, 100_000, true)
+            else -> HwEncoder("c2.qti.hevc.encoder", codec, setOf(RateMode.VBR, RateMode.CBR), 100_000, true)
         }
     }
     private fun build(s: OutputSettings, info: MediaInfo = probe()) = qti.build(s, info, "IN", "OUT")
@@ -132,14 +132,11 @@ class CommandBuilderTest {
         assertEquals(listOf("-metadata", "title=x", "-f", "matroska", "OUT"), r.args.takeLast(5))
     }
 
+    /** FFmpeg would label it Main 10 but encode 8-bit frames */
     @Test
-    fun hwHevc10BitUsesP010AndMain10() {
+    fun hwTenBitIsAProblem() {
         val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, probe().video!!).copy(tenBit = true)
-        val r = qti.build(OutputSettings(Container.MP4, e, AudioSettings.Copy), probe(), "in", "out")
-        val a = r.args.joinToString(" ")
-        assertTrue(a, "format=p010le" in a)
-        assertTrue(a, "-profile:v main10" in a)
-        assertTrue(r.problems.toString(), r.problems.isEmpty())
+        assertEquals(listOf(Problem.NoTenBit("hevc_mediacodec")), build(OutputSettings(Container.MP4, e, AudioSettings.Copy)).problems)
     }
 
     @Test
@@ -206,15 +203,13 @@ libx264 AVOptions:
         assertEquals("Select the quality for constant quality mode", h.options[1].help)
     }
 
-    /** FFmpeg takes the color tags from the frame, so the filter has to set them; HDR keeps its own */
+    /** FFmpeg takes the color tags from the frame, so the filter has to set all of them */
     @Test
-    fun hwTenBitKeepsHdr() {
-        val info = probe(space = "bt2020nc", trc = "smpte2084")
-        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, info.video!!).copy(tenBit = true)
-        val args = build(OutputSettings(Container.MP4, e, AudioSettings.Copy), info).args
-        val vf = args[args.indexOf("-vf") + 1]
-        assertTrue(vf, vf.endsWith("format=p010le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084"))
-        assertFalse(vf, "tonemap" in vf)
+    fun hwTagsComeFromTheFilter() {
+        fun tags(info: MediaInfo) = build(OutputSettings(Container.MP4, CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, info.video!!), AudioSettings.Copy), info)
+            .args.let { it[it.indexOf("-vf") + 1] }.substringAfterLast("setparams=")
+        assertEquals("colorspace=bt709:color_primaries=bt709:color_trc=bt709", tags(probe(space = "bt2020nc", trc = "smpte2084"))) // tone-mapped
+        assertEquals("colorspace=smpte170m:color_primaries=bt709:color_trc=smpte170m", tags(probe(space = "smpte170m", trc = "smpte170m")))
     }
 
     @Test

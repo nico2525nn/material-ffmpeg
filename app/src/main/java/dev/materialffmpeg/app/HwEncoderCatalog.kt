@@ -2,7 +2,6 @@ package dev.materialffmpeg.app
 
 import android.content.Context
 import android.media.MediaCodecInfo
-import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecInfo.EncoderCapabilities
 import android.media.MediaCodecList
 import android.os.Build
@@ -15,10 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The device's HW encoders. Combines what MediaCodecInfo claims (rate control, 10-bit, sizes, max bitrate)
+ * The device's HW encoders. Combines what MediaCodecInfo claims (rate control, sizes, max bitrate)
  * with the result of actually encoding one second through FFmpeg (self-test), and returns only combinations that work.
  *
- * Why the claims are not enough (Xperia 5 III): HEVC claims CQ, but it fails from FFmpeg.
+ * The claims alone are not enough: drivers fail with settings they list.
  * Software implementations (c2.android.* / OMX.google.*) give empty output or hang from FFmpeg, so they are excluded up front.
  */
 class HwEncoderCatalog(context: Context) : HardwareEncoders {
@@ -31,10 +30,6 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_VBR)) add(RateMode.VBR)
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CBR)) add(RateMode.CBR)
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CQ)) add(RateMode.CQ)
-        }
-        /** FFmpeg can request 10-bit only for HEVC (-profile:v main10) */
-        val tenBit = codec == VideoCodec.HEVC && caps.profileLevels.any {
-            it.profile == CodecProfileLevel.HEVCProfileMain10 || it.profile == CodecProfileLevel.HEVCProfileMain10HDR10
         }
         val maxKbps = video?.bitrateRange?.upper?.div(1000)
     }
@@ -76,48 +71,35 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         _results.value = _results.value + (test.key to ok)
     }
 
-    /** One self-test item (implementation x rate control x bit depth) */
-    data class Test(val name: String, val codec: VideoCodec, val mode: RateMode, val tenBit: Boolean) {
-        val key get() = "$name|$mode|${if (tenBit) 10 else 8}"
+    /** One self-test item (implementation x rate control) */
+    data class Test(val name: String, val codec: VideoCodec, val mode: RateMode) {
+        val key get() = "$name|$mode"
     }
 
-    /** All combinations. 10-bit is tried with VBR only (bit depth and rate control are usually independent) */
-    fun allTests(): List<Test> = entries.flatMap { e ->
-        e.modes.map { Test(e.info.name, e.codec, it, false) } +
-            if (e.tenBit && RateMode.VBR in e.modes) listOf(Test(e.info.name, e.codec, RateMode.VBR, true)) else emptyList()
-    }
+    fun allTests(): List<Test> = entries.flatMap { e -> e.modes.map { Test(e.info.name, e.codec, it) } }
 
     fun pendingTests() = allTests().filter { it.key !in _results.value }
 
-    override fun find(codec: VideoCodec, width: Int, height: Int, fps: Double, mode: RateMode?, tenBit: Boolean): HwEncoder? {
+    override fun find(codec: VideoCodec, width: Int, height: Int, mode: RateMode?): HwEncoder? {
         val results = _results.value
         return entries.asSequence()
             .filter { it.codec == codec && it.supportsSize(width, height) }
-            .mapNotNull { e -> e.evaluate(results, mode, tenBit) }
+            .mapNotNull { e -> e.evaluate(results, mode) }
             .sortedByDescending { it.verified == true } // a tested implementation beats an untested one
             .firstOrNull()
     }
 
     /**
      * What this implementation offers once the self-test results are applied, or null if it cannot serve the
-     * request. A combination counts as usable until the self-test says otherwise (not tested yet = usable).
+     * request. A rate control counts as usable until the self-test says otherwise (not tested yet = usable).
      */
-    private fun Entry.evaluate(results: Map<String, Boolean>, mode: RateMode?, tenBit: Boolean): HwEncoder? {
-        fun result(m: RateMode, tenBitTest: Boolean): Boolean? = results[Test(info.name, codec, m, tenBitTest).key]
+    private fun Entry.evaluate(results: Map<String, Boolean>, mode: RateMode?): HwEncoder? {
+        fun result(m: RateMode): Boolean? = results[Test(info.name, codec, m).key]
 
-        val usableModes = modes.filterTo(mutableSetOf()) { result(it, false) != false }
-        val usableTenBit = this.tenBit && result(RateMode.VBR, true) != false
-        if (usableModes.isEmpty()) return null
-        if (mode != null && mode !in usableModes) return null
-        if (tenBit && !usableTenBit) return null
-
-        // Verified = every part of the request passed the self-test; null = some part is not tested yet
-        val checks = buildList {
-            add(if (mode != null) result(mode, false) else usableModes.map { result(it, false) }.let { if (true in it) true else null })
-            if (tenBit) add(result(RateMode.VBR, true))
-        }
-        val verified = if (null in checks) null else true
-        return HwEncoder(info.name, codec, usableModes, usableTenBit, maxKbps, verified)
+        val usable = modes.filterTo(mutableSetOf()) { result(it) != false }
+        if (usable.isEmpty() || (mode != null && mode !in usable)) return null
+        val verified = if (mode != null) result(mode) else true.takeIf { usable.any { result(it) == true } }
+        return HwEncoder(info.name, codec, usable, maxKbps, verified)
     }
 
     private fun Entry.supportsSize(width: Int, height: Int) =

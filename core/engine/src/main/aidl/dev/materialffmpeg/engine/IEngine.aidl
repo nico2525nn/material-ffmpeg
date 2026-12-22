@@ -12,6 +12,4 @@ interface IEngine {
 
     /** graceful = true stops cleanly with SIGINT and kills the process if it has not exited within 5 s */
     void cancel(boolean graceful);
-
-    String ffmpegVersion();
 }

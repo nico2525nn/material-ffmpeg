@@ -28,15 +28,23 @@ internal object NativeEnvironment {
     private val FONT_DIRS = listOf("/system/fonts", "/product/fonts", "/system_ext/fonts")
 
     fun setup(context: Context) {
-        val fontsConf = writeFontsConf(context)
-        Os.setenv("FONTCONFIG_FILE", fontsConf.absolutePath, true)
+        // With full storage neither file can be written. Only text drawing and HTTPS need them, so go on without
+        attempt("fontconfig") { Os.setenv("FONTCONFIG_FILE", writeFontsConf(context).absolutePath, true) }
+        attempt("CA certificates") { setupCertificates(context) }
+        Os.setenv("TMPDIR", context.cacheDir.absolutePath, true)
+    }
+
+    private inline fun attempt(what: String, block: () -> Unit) {
+        try { block() } catch (e: IOException) { Log.e(TAG, "$what could not be set up", e) }
+    }
+
+    private fun setupCertificates(context: Context) {
         val caDir = CA_DIRS.firstOrNull { File(it).isDirectory }
         if (caDir == null) {
             Log.e(TAG, "no CA certificate directory found (${CA_DIRS.joinToString()}); HTTPS verification will fail")
         } else {
             writeCaBundle(context, File(caDir))?.let { Os.setenv("SSL_CERT_FILE", it.absolutePath, true) }
         }
-        Os.setenv("TMPDIR", context.cacheDir.absolutePath, true)
     }
 
     /**

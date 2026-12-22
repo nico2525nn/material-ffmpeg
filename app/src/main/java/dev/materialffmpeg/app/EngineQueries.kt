@@ -12,7 +12,9 @@ import dev.materialffmpeg.preset.FfmpegHelp
 import dev.materialffmpeg.preset.MediaInfo
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.IOException
 
 /**
  * Short runs of ffprobe / ffmpeg whose output the UI waits for: media info, and the encoders in the build
@@ -25,15 +27,15 @@ class EngineQueries(
 ) {
     /** Gets media info with ffprobe */
     suspend fun probe(uri: android.net.Uri): MediaInfo {
-        val run = run(Tool.FFPROBE, MediaInfo.PROBE_ARGS + uri.toString())
-        check(run.finished.returnCode == 0) { run.failureMessage() }
+        val run = run(Tool.FFPROBE, MediaInfo.PROBE_ARGS + uri.toString(), PROBE_TIMEOUT_MS)
+        check(run.finished.returnCode == 0) { failureMessage(run) }
         return MediaInfo.parse(run.stdout)
     }
 
     /** `ffmpeg -encoders` (cached until the app is updated) */
     suspend fun encoders(): List<EncoderEntry> = cached("encoders.txt", listOf("-hide_banner", "-encoders")) { text ->
         // An empty list means the output could not be parsed, not that the build has no encoders
-        FfmpegHelp.parseEncoders(text).also { check(it.isNotEmpty()) { "could not parse the output of ffmpeg -encoders" } }
+        FfmpegHelp.parseEncoders(text).also { check(it.isNotEmpty()) { context.getString(R.string.error_command_failed, "ffmpeg -encoders") } }
     }
 
     /** `ffmpeg -h encoder=name` */
@@ -52,9 +54,9 @@ class EngineQueries(
     private suspend fun <T> cached(file: String, args: List<String>, parse: (String) -> T): T = helpMutex.withLock {
         val f = File(helpDir, file)
         if (f.exists()) return parse(f.readText())
-        val run = run(Tool.FFMPEG, args)
+        val run = run(Tool.FFMPEG, args, HELP_TIMEOUT_MS)
         check(run.finished.returnCode == 0) {
-            context.getString(R.string.error_command_failed, "ffmpeg " + args.joinToString(" ")) + "\n" + run.failureMessage()
+            context.getString(R.string.error_command_failed, "ffmpeg " + args.joinToString(" ")) + "\n" + failureMessage(run)
         }
         val result = parse(run.stdout)
         val tmp = File(helpDir, "$file.tmp")
@@ -63,23 +65,30 @@ class EngineQueries(
         result
     }
 
-    private class Run(val stdout: String, val finished: EngineEvent.Finished) {
-        fun failureMessage() = finished.errors.joinToString("\n").ifEmpty { "exit code ${finished.returnCode}" }
-    }
+    private class Run(val stdout: String, val finished: EngineEvent.Finished)
 
-    private suspend fun run(tool: Tool, args: List<String>): Run = selfTest.pausedWhile {
+    private fun failureMessage(run: Run) =
+        run.finished.errors.joinToString("\n").ifEmpty { context.getString(R.string.error_exit_code, run.finished.returnCode) }
+
+    /** The timeout matters because the engine is blocked for everything else until the tool ends */
+    private suspend fun run(tool: Tool, args: List<String>, timeoutMs: Long): Run = selfTest.pausedWhile {
         val out = StringBuilder()
         var finished: EngineEvent.Finished? = null
-        var crashed = false
-        engine.execute(tool, args, withProgress = false, stallTimeoutMs = 0).collect { e ->
-            when (e) {
-                is EngineEvent.Log -> if (e.stream == LogStream.STDOUT) out.appendLine(e.line)
-                is EngineEvent.Finished -> finished = e
-                EngineEvent.Crashed -> crashed = true
-                else -> Unit
+        withTimeoutOrNull(timeoutMs) {
+            engine.execute(tool, args, withProgress = false, stallTimeoutMs = 0).collect { e ->
+                when (e) {
+                    is EngineEvent.Log -> if (e.stream == LogStream.STDOUT) out.appendLine(e.line)
+                    is EngineEvent.Finished -> finished = e
+                    else -> Unit
+                }
             }
-        }
-        val f = finished ?: error(context.getString(R.string.error_engine_crashed) + if (crashed) "" else " (no result)")
-        Run(out.toString(), f)
+        } ?: throw IOException(context.getString(R.string.error_timeout))
+        Run(out.toString(), finished ?: throw IOException(context.getString(R.string.error_engine_crashed)))
+    }
+
+    private companion object {
+        /** Inputs from a cloud provider are downloaded first */
+        const val PROBE_TIMEOUT_MS = 90_000L
+        const val HELP_TIMEOUT_MS = 30_000L
     }
 }

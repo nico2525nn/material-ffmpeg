@@ -124,6 +124,16 @@ class EngineTest {
         assertEquals(r.log, 0, r.returnCode)
     }
 
+    /** Far more output than the binder buffer holds: no line may be lost, and the result has to arrive */
+    @Test
+    fun floodOfOutputIsComplete() = runBlocking {
+        val r = run("ffprobe -v error -f lavfi -i testsrc2=s=64x64:r=1000:d=30 -show_entries frame=pts -of csv=p=0")
+        assertEquals(0, r.returnCode)
+        val pts = r.stdout.lines().filter { it.isNotBlank() }
+        assertEquals(30_000, pts.size)
+        assertEquals((0 until 30_000).map { it.toString() }, pts.map { it.trim(',') })
+    }
+
     /** The cause is among the reported errors although FFmpeg logs many consequences after it */
     @Test
     fun errorsKeepTheCause() = runBlocking {

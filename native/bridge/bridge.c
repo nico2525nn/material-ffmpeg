@@ -15,7 +15,6 @@
 
 #include <android/log.h>
 #include <libavcodec/jni.h>
-#include <libavutil/ffversion.h>
 #include <libavutil/log.h>
 
 #define TAG "mffengine"
@@ -113,12 +112,6 @@ Java_dev_materialffmpeg_engine_FfmpegNative_nativeInit(JNIEnv *env, jclass clazz
     if (g_app_ctx) return;
     g_app_ctx = (*env)->NewGlobalRef(env, app_ctx);
     av_jni_set_android_app_ctx(g_app_ctx, NULL);
-}
-
-JNIEXPORT jstring JNICALL
-Java_dev_materialffmpeg_engine_FfmpegNative_nativeVersion(JNIEnv *env, jclass clazz) {
-    (void) clazz;
-    return (*env)->NewStringUTF(env, FFMPEG_VERSION);
 }
 
 // Redirects stdout / stderr to the pipes on the Kotlin side. Takes ownership of the fds.

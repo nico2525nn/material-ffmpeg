@@ -24,8 +24,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         val notes = mutableListOf<Note>()
         val c = s.container
         val v = info.video
-        val tracks = info.audio.filter { Compatibility.canDecodeAudio(it.codec) }
-            .let { if (Compatibility.singleAudioTrack(c)) it.take(1) else it }
+        val tracks = tracks(info, c)
         val video = if (c.audioOnly || v == null) VideoSettings.Disabled else s.video
         val audio = if (tracks.isEmpty()) AudioSettings.Disabled else s.audio
         if (video == VideoSettings.Disabled && audio == AudioSettings.Disabled) problems += Problem.NoStreams
@@ -104,28 +103,14 @@ class CommandBuilder(private val hw: HardwareEncoders) {
 
     private fun encodeAudio(a: AudioSettings.Encode, tracks: List<AudioStream>, c: Container): List<String> {
         val out = mutableListOf("-c:a", a.encoder.ffName)
-        // Every track is encoded with the same options, so they have to suit all of them
-        val channels = tracks.map { minOf(a.channels ?: it.channels, Compatibility.maxChannels(a.encoder)) }
-        val minRate = if (a.encoder == AudioEncoder.MP3) Compatibility.minSampleRate("mp3", c) else 0
-        val resample = when {
-            a.encoder == AudioEncoder.VORBIS && tracks.any { it.sampleRate > Compatibility.VORBIS_MAX_RATE } -> 48_000
-            tracks.any { it.sampleRate < minRate } -> minRate
-            else -> null
-        }
-        if (!a.encoder.lossless) {
-            val ranges = tracks.mapIndexed { i, t ->
-                Compatibility.audioBitrates(a.encoder, channels[i], resample ?: t.sampleRate)
-            }
-            val kbps = a.bitrateKbps.coerceAtMost(ranges.minOf { it.last }).coerceAtLeast(ranges.maxOf { it.first })
-            out += listOf("-b:a", "${kbps}k")
-        }
+        if (!a.encoder.lossless) out += listOf("-b:a", "${a.bitrateKbps.coerceIn(audioBitrates(a, tracks, c))}k")
         when {
             a.channels != null -> out += listOf("-ac", minOf(a.channels, Compatibility.maxChannels(a.encoder)).toString())
             // libopus knows 5.1 but not 5.1(side), which is what AC-3 and DTS decode to
             a.encoder == AudioEncoder.OPUS && tracks.any { it.channels > 2 } ->
                 out += listOf("-af", "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono")
         }
-        resample?.let { out += listOf("-ar", it.toString()) }
+        resampleTo(a, tracks, c)?.let { out += listOf("-ar", it.toString()) }
         return out + options(a.options)
     }
 
@@ -133,8 +118,8 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         if (!Compatibility.canEncodeVideo(e.encoder.codec, c)) problems += Problem.NotAllowed(c, e.encoder.codec.label)
         val (w, h) = outputSize(v, e.height)
         val fps = e.fps ?: v.fps
-        val hwEnc = if (e.encoder.hardware) hw.find(e.encoder.codec, w, h, e.mode, e.tenBit) else null
-        val tenBit = e.tenBit && e.encoder.supports10Bit && (!e.encoder.hardware || hwEnc?.tenBit == true)
+        val hwEnc = if (e.encoder.hardware) hw.find(e.encoder.codec, w, h, e.mode) else null
+        val tenBit = e.tenBit && e.encoder.supports10Bit
         if (e.tenBit && !tenBit) problems += Problem.NoTenBit(e.encoder.ffName)
         val out = mutableListOf<String>()
 
@@ -146,8 +131,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             addAll(resize(v, e.height))
             if (e.fps != null) add("fps=${trimNumber(e.fps)}")
             if (e.encoder.hardware && v.isRgb) add("scale=out_color_matrix=bt709")
-            // MediaCodec takes 10-bit input as P010 (MSB-aligned 10 bits)
-            add(when { !tenBit -> "format=yuv420p"; e.encoder.hardware -> "format=p010le"; else -> "format=yuv420p10le" })
+            add(if (tenBit) "format=yuv420p10le" else "format=yuv420p")
             // HW encoders need every tag (Qualcomm writes ycgco / log316 for missing ones), and since FFmpeg 9 the
             // encoder takes them from the frame, not from -color_primaries / -color_trc. SW encoders cope with none
             if (e.encoder.hardware) add(tags.setparams)
@@ -168,7 +152,6 @@ class CommandBuilder(private val hw: HardwareEncoders) {
                 RateMode.CBR -> out += listOf("-bitrate_mode", "cbr", "-b:v", "${kbps}k")
                 else -> out += listOf("-bitrate_mode", "vbr", "-b:v", "${kbps}k")
             }
-            if (tenBit && e.encoder.codec == VideoCodec.HEVC) out += listOf("-profile:v", "main10")
             // Without this the encoder runs at power-saving clocks, about real time (240 is enough; too large gives EINVAL)
             out += listOf("-operating_rate", "240", "-g", (fps * 2).roundToLong().coerceAtLeast(1).toString())
             // Converts full-range input (screen recordings, images) instead of only relabeling it
@@ -319,6 +302,32 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             else -> defaultEncode(encoder, v)
         }
 
+        /** The tracks of [info] that end up in [c] */
+        private fun tracks(info: MediaInfo, c: Container) = info.audio.filter { Compatibility.canDecodeAudio(it.codec) }
+            .let { if (Compatibility.singleAudioTrack(c)) it.take(1) else it }
+
+        /** Bitrates that work for every track, as they all get the same options */
+        fun audioBitrates(a: AudioSettings.Encode, info: MediaInfo, c: Container): IntRange = audioBitrates(a, tracks(info, c), c)
+
+        private fun audioBitrates(a: AudioSettings.Encode, tracks: List<AudioStream>, c: Container): IntRange {
+            val rate = resampleTo(a, tracks, c)
+            val ranges = tracks.map { t ->
+                val channels = minOf(a.channels ?: t.channels, Compatibility.maxChannels(a.encoder))
+                Compatibility.audioBitrates(a.encoder, channels, rate ?: t.sampleRate)
+            }.ifEmpty { return 1..Int.MAX_VALUE }
+            val max = ranges.minOf { it.last }
+            return ranges.maxOf { it.first }.coerceAtMost(max)..max
+        }
+
+        private fun resampleTo(a: AudioSettings.Encode, tracks: List<AudioStream>, c: Container): Int? {
+            val min = if (a.encoder == AudioEncoder.MP3) Compatibility.minSampleRate("mp3", c) else 0
+            return when {
+                a.encoder == AudioEncoder.VORBIS && tracks.any { it.sampleRate > Compatibility.VORBIS_MAX_RATE } -> 48_000
+                tracks.any { it.sampleRate < min } -> min
+                else -> null
+            }
+        }
+
         /** Even in both directions, as 4:2:0 video requires */
         fun outputSize(v: VideoStream, height: Int?): Pair<Int, Int> {
             val h = height ?: v.displayHeight
@@ -348,7 +357,7 @@ sealed interface Problem {
     /** The end of the range is not after its start */
     data object EndBeforeStart : Problem
 
-    /** [encoder] cannot produce 10-bit output on this device */
+    /** [encoder] cannot produce 10-bit output */
     data class NoTenBit(val encoder: String) : Problem
 
     /** No usable HW encoder for [codec] at this size and rate control on this device */
