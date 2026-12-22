@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -13,6 +14,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -29,6 +32,16 @@ class EngineClient private constructor(context: Context) {
     @Volatile private var previousDeath: CompletableDeferred<Unit>? = null
     @Volatile private var current: IEngine? = null
 
+    /** Guards [collectors], the [current] handover and [pendingCancel] so a cancel can never fall between them */
+    private val cancelLock = Any()
+    /** Flows being collected, including those still waiting for the mutex, the previous process or the bind */
+    private var collectors = 0
+    /**
+     * cancel() arrived while a job was still waiting to start: the tool is then not started at all
+     * ([EngineEvent.CancelledBeforeStart]) instead of the cancel being lost
+     */
+    private var pendingCancel = false
+
     /**
      * Runs a tool and emits log, progress and exit as events.
      * Cancelling the collection cancels the job gracefully (SIGINT) as well.
@@ -36,6 +49,8 @@ class EngineClient private constructor(context: Context) {
      * @param stallTimeoutMs emit [EngineEvent.Stalled] when progress does not advance for this long (0 = off)
      * @param foreground true runs as a foreground service (continues after the app is closed).
      *   false runs only while bound (for headless runs such as instrumentation tests).
+     * @param cancelled checked when the engine is ready, under the same lock as [cancel]: if it says true, the
+     *   tool is not started. Lets a caller that flags its own cancellation before calling [cancel] close every gap.
      */
     fun execute(
         tool: Tool,
@@ -43,6 +58,7 @@ class EngineClient private constructor(context: Context) {
         withProgress: Boolean = true,
         stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
         foreground: Boolean = true,
+        cancelled: () -> Boolean = { false },
     ): Flow<EngineEvent> = callbackFlow {
         mutex.lock()
         var conn: ServiceConnection? = null
@@ -67,9 +83,9 @@ class EngineClient private constructor(context: Context) {
                     trySend(EngineEvent.Stalled(idleMs))
                 }
 
-                override fun onFinished(returnCode: Int, emptyOutput: Boolean) {
+                override fun onFinished(returnCode: Int, emptyOutput: Boolean, errors: String?) {
                     finished = true
-                    trySend(EngineEvent.Finished(returnCode, emptyOutput))
+                    trySend(EngineEvent.Finished(returnCode, emptyOutput, errors?.lines().orEmpty()))
                     close()
                 }
             }
@@ -92,7 +108,17 @@ class EngineClient private constructor(context: Context) {
                         return
                     }
                     val engine = IEngine.Stub.asInterface(binder)
-                    current = engine
+                    val cancelNow = synchronized(cancelLock) {
+                        val c = pendingCancel || cancelled()
+                        if (!c) current = engine
+                        c
+                    }
+                    if (cancelNow) {
+                        finished = true
+                        trySend(EngineEvent.CancelledBeforeStart)
+                        close()
+                        return
+                    }
                     try {
                         if (foreground) ContextCompat.startForegroundService(app, intent)
                         engine.execute(tool.id, args.toTypedArray(), withProgress, stallTimeoutMs, callback)
@@ -111,12 +137,16 @@ class EngineClient private constructor(context: Context) {
         }
 
         awaitClose {
-            if (!finished) try { current?.cancel(true) } catch (_: Exception) {}
-            conn?.let { try { app.unbindService(it) } catch (_: Exception) {} }
-            current = null
+            if (!finished) cancelQuietly(current, graceful = true)
+            conn?.let(::unbindQuietly)
+            synchronized(cancelLock) { current = null; pendingCancel = false }
             mutex.unlock()
         }
-    }.buffer(Channel.UNLIMITED) // With the default of 64, trySend drops lines on large logs (-filters, etc.)
+    }.buffer(Channel.UNLIMITED)
+        // Counted from the moment collection starts (the producer above starts later), so a cancel() issued right
+        // after collecting begins is already seen as pending
+        .onStart { synchronized(cancelLock) { collectors++ } }
+        .onCompletion { synchronized(cancelLock) { collectors-- } } // With the default of 64, trySend drops lines on large logs (-filters, etc.)
 
     private var warm: ServiceConnection? = null
 
@@ -135,13 +165,35 @@ class EngineClient private constructor(context: Context) {
     }
 
     fun releasePrewarm() {
-        warm?.let { try { app.unbindService(it) } catch (_: Exception) {} }
+        warm?.let(::unbindQuietly)
         warm = null
     }
 
     /** Cancels the running job. graceful = false kills the process immediately */
     fun cancel(graceful: Boolean = true) {
-        try { current?.cancel(graceful) } catch (_: Exception) {}
+        val engine = synchronized(cancelLock) {
+            if (collectors > 0 && current == null) pendingCancel = true
+            current
+        }
+        cancelQuietly(engine, graceful)
+    }
+
+    /** The engine may already be dead (job finished, crashed, killed); that is the only failure ignored */
+    private fun cancelQuietly(engine: IEngine?, graceful: Boolean) {
+        try {
+            engine?.cancel(graceful)
+        } catch (e: RemoteException) {
+            Log.d(EngineService.TAG, "cancel: engine already gone ($e)")
+        }
+    }
+
+    /** unbindService throws IllegalArgumentException when the connection is no longer registered */
+    private fun unbindQuietly(conn: ServiceConnection) {
+        try {
+            app.unbindService(conn)
+        } catch (e: IllegalArgumentException) {
+            Log.w(EngineService.TAG, "unbindService: $e")
+        }
     }
 
     companion object {

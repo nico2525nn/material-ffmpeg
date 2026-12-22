@@ -15,6 +15,8 @@ import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import android.os.RemoteException
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -92,13 +94,19 @@ class EngineService : Service() {
 
         val out = ParcelFileDescriptor.createPipe()
         val err = ParcelFileDescriptor.createPipe()
-        FfmpegNative.nativeRedirectStdio(out[1].detachFd(), err[1].detachFd())
+        val redirected = FfmpegNative.nativeRedirectStdio(out[1].detachFd(), err[1].detachFd())
+        // Failures of the engine itself: shown in the log as they happen and returned with onFinished
+        val engineErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val reportError = { message: String ->
+            engineErrors += message
+            safe { cb.onLog(LogStream.STDERR.id, "[engine] $message") }
+        }
         val readers = mutableListOf(
-            pump(out[0], "stdout") { line ->
+            pump(out[0], "stdout", reportError) { line ->
                 if (!withProgress) watchdog.advance()
                 safe { cb.onLog(LogStream.STDOUT.id, line) }
             },
-            pump(err[0], "stderr") { line ->
+            pump(err[0], "stderr", reportError) { line ->
                 if (!withProgress) watchdog.advance()
                 // The exit code can stay 0 even though nothing was encoded (MediaCodec bugs, etc.)
                 if (line.contains("Output file is empty, nothing was encoded")) emptyOutput = true
@@ -118,17 +126,28 @@ class EngineService : Service() {
                     watchdog.observe(p)
                     safe { cb.onProgress(p.frame, p.fps, p.outTimeUs, p.totalSize, p.speed, p.end) }
                 }
-                readers += pump(pipe[0], "progress", parser::feed)
+                readers += pump(pipe[0], "progress", reportError, parser::feed)
             }
         }
         argv.addAll(args)
 
-        watchdog.start()
-        val rc = try {
-            FfmpegNative.nativeRun(tool, argv.toTypedArray())
-        } catch (t: Throwable) {
-            Log.e(TAG, "nativeRun failed", t)
-            -1
+        val rc = if (!redirected) {
+            // Without the pipes the client would get no log at all, so do not run the tool
+            Log.e(TAG, "stdio redirection failed")
+            reportError("could not redirect stdout/stderr to the app (see logcat MffEngine)")
+            ENGINE_FAILURE
+        } else {
+            watchdog.start()
+            try {
+                FfmpegNative.nativeRun(tool, argv.toTypedArray())
+            } catch (t: Throwable) {
+                // Throwable on purpose: this process runs a single job and is killed right after it, so even an
+                // Error (UnsatisfiedLinkError, OutOfMemoryError) must still reach the client with its cause
+                // instead of surfacing as an anonymous process death
+                Log.e(TAG, "nativeRun threw", t)
+                reportError("nativeRun threw $t")
+                ENGINE_FAILURE
+            }
         }
 
         // The pipe: protocol dups the fd, so close the original here
@@ -138,7 +157,8 @@ class EngineService : Service() {
         watchdog.stop()
 
         running.set(false)
-        safe { cb.onFinished(rc, emptyOutput) }
+        val errors = (engineErrors.toList() + FfmpegNative.nativeErrors()?.lines().orEmpty()).takeIf { it.isNotEmpty() }
+        safe { cb.onFinished(rc, emptyOutput, errors?.joinToString("\n")) }
         releaseWakeLock()
         main.post {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -149,17 +169,25 @@ class EngineService : Service() {
         }
     }
 
-    /** Starts a thread that reads the pipe and calls [onLine] for each line ended by \n or \r */
-    private fun pump(read: ParcelFileDescriptor, name: String, onLine: (String) -> Unit): Thread =
+    /**
+     * Starts a thread that reads the pipe and calls [onLine] for each line ended by \n or \r.
+     * A read error is not treated as EOF: it is logged and reported through [onError], then the reader stops.
+     */
+    private fun pump(read: ParcelFileDescriptor, name: String, onError: (String) -> Unit, onLine: (String) -> Unit): Thread =
         Thread({
-            ParcelFileDescriptor.AutoCloseInputStream(read).use { input -> readLines(input, onLine) }
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(read).use { input -> readLines(input, onLine) }
+            } catch (e: IOException) {
+                Log.e(TAG, "reading $name failed", e)
+                onError("reading $name failed: $e (the rest of $name is lost)")
+            }
         }, "mff-$name").apply { start() }
 
     private fun readLines(input: InputStream, onLine: (String) -> Unit) {
         val buf = ByteArray(8192)
         val line = java.io.ByteArrayOutputStream()
         while (true) {
-            val n = try { input.read(buf) } catch (_: Exception) { -1 }
+            val n = input.read(buf)
             if (n < 0) break
             for (i in 0 until n) {
                 val b = buf[i]
@@ -210,9 +238,12 @@ class EngineService : Service() {
         wakeLock = null
     }
 
-    /** Keep the job running to the end even if the UI process died first */
+    /**
+     * Keep the job running to the end even if the UI process died first (DeadObjectException).
+     * Only binder failures are expected here; anything else is a bug and must not be hidden.
+     */
     private inline fun safe(block: () -> Unit) {
-        try { block() } catch (e: Exception) { Log.w(TAG, "callback failed: $e") }
+        try { block() } catch (e: RemoteException) { Log.w(TAG, "callback failed: $e") }
     }
 
     internal companion object {

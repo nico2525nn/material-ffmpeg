@@ -1,9 +1,9 @@
 package dev.materialffmpeg.engine
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,13 +61,36 @@ class EngineTest {
     @Test
     fun gracefulCancelFinalizesOutput() = runBlocking {
         val out = File(context.cacheDir, "cancel.mkv").apply { delete() }
-        val job = launch { delay(1500); EngineClient.get(context).cancel(graceful = true) }
-        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}")
-        job.join()
-        assertEquals(255, r.returnCode)
+        // Cancel once a second of output exists (a fixed delay raced with the engine start)
+        var cancelled = false
+        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}") { e ->
+            if (!cancelled && e is EngineEvent.ProgressUpdate && e.progress.outTimeUs > 1_000_000) {
+                cancelled = true
+                EngineClient.get(context).cancel(graceful = true)
+            }
+        }
+        assertEquals(r.log, 255, r.returnCode)
         val probe = run("ffprobe -v error -show_entries format=duration -of csv=p=0 ${out.absolutePath}")
         assertEquals(0, probe.returnCode)
         assertTrue(probe.stdout, probe.stdout.trim().toDouble() > 0.5)
+    }
+
+    /**
+     * A cancel that arrives while the job is still waiting for the engine (previous process exit, bind) is not
+     * lost. Without the fix the 60 s encode below ran to the end with exit code 0.
+     */
+    @Test
+    fun cancelBeforeStartIsNotLost() = runBlocking {
+        val out = File(context.cacheDir, "early.mkv").apply { delete() }
+        val started = System.nanoTime()
+        // runBlocking is single-threaded: the job runs until it waits for the bind before cancel() below runs
+        val result = async { run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}") }
+        yield()
+        EngineClient.get(context).cancel(graceful = true)
+        val r = result.await()
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("took $seconds s: ${r.events.takeLast(3)}", seconds < 20)
+        assertTrue(r.log, r.events.any { it is EngineEvent.CancelledBeforeStart } || r.returnCode == 255)
     }
 
     /** Detects that nothing was encoded even when the exit code is 0 */
@@ -84,15 +107,20 @@ class EngineTest {
     @Test
     fun stallIsDetected() = runBlocking {
         val out = File(context.cacheDir, "stall.mkv")
-        // With -re the input yields one frame every 10 s, so the output time does not advance for a while
-        val job = launch {
-            delay(8_000)
-            EngineClient.get(context).cancel(graceful = true)
+        // With -re the input yields one frame every 10 s, so the output time does not advance for a while.
+        // Cancel on the first Stalled (a fixed delay raced with a slow engine start). A hung tool cannot react to
+        // SIGINT while it sleeps until the next frame, so this is the forced cancel the app uses for hangs
+        var cancelled = false
+        val started = System.nanoTime()
+        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=0.1 -t 30 -c:v mpeg4 ${out.absolutePath}", stallTimeoutMs = 2_000) { e ->
+            if (!cancelled && e is EngineEvent.Stalled) {
+                cancelled = true
+                EngineClient.get(context).cancel(graceful = false)
+            }
         }
-        val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=0.1 -t 30 -c:v mpeg4 ${out.absolutePath}", stallTimeoutMs = 2_000)
-        job.join()
+        val seconds = (System.nanoTime() - started) / 1e9
         assertTrue(r.log, r.stalls.isNotEmpty())
-        assertFalse(r.crashed)
+        assertTrue("forced cancel ends the job at once (took $seconds s)", r.crashed && seconds < 15)
     }
 
     /** External libraries are built in (gpl flavor) */

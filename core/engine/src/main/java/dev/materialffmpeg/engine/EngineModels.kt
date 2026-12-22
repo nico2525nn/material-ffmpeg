@@ -36,10 +36,30 @@ sealed interface EngineEvent {
      * The tool exited. returnCode 0 = success, 255 = cancelled (SIGINT).
      * emptyOutput = true means some output got nothing encoded even if the exit code is 0 (treat as failure).
      */
-    data class Finished(val returnCode: Int, val emptyOutput: Boolean = false) : EngineEvent {
+    data class Finished(
+        val returnCode: Int,
+        val emptyOutput: Boolean = false,
+        /**
+         * Why it failed, oldest first: FFmpeg's own log lines at error level or worse, plus failures of the engine
+         * itself. Taken from the log levels, not guessed from the text. Empty if nothing was reported.
+         */
+        val errors: List<String> = emptyList(),
+    ) : EngineEvent {
         val succeeded get() = returnCode == 0 && !emptyOutput
+
+        /** The engine itself failed (not the tool); the reason is in [errors] */
+        val engineFailure get() = returnCode == ENGINE_FAILURE
     }
 
     /** The engine process died (native crash / forced cancel) */
     data object Crashed : EngineEvent
+
+    /** cancel() came before the tool was started, so it never ran (no output was written) */
+    data object CancelledBeforeStart : EngineEvent
 }
+
+/**
+ * Return code for failures of the engine itself (stdio redirection, an exception thrown by the JNI call).
+ * Never returned by ffmpeg / ffprobe, which return 0..255 or a negative AVERROR.
+ */
+const val ENGINE_FAILURE: Int = Int.MIN_VALUE

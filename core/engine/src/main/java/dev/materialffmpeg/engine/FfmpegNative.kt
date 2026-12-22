@@ -17,4 +17,7 @@ internal object FfmpegNative {
     @JvmStatic external fun nativeCloseStdio()
     @JvmStatic external fun nativeRun(tool: Int, args: Array<String>): Int
     @JvmStatic external fun nativeCancel()
+
+    /** Log lines at AV_LOG_ERROR or worse from the last run, '\n'-separated, oldest first; null if none */
+    @JvmStatic external fun nativeErrors(): String?
 }
