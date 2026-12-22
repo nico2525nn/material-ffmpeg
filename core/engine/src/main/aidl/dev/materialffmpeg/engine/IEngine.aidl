@@ -10,6 +10,6 @@ interface IEngine {
      */
     void execute(int tool, in String[] args, boolean withProgress, long stallTimeoutMs, IJobCallback callback);
 
-    /** graceful = true stops cleanly with SIGINT and kills the process if it has not exited within 5 s */
-    void cancel(boolean graceful);
+    /** Stops cleanly with SIGINT and kills the process if it has not exited within graceMs. 0 kills it at once */
+    void cancel(long graceMs);
 }

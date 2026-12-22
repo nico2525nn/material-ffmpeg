@@ -39,13 +39,18 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         if (video != VideoSettings.Disabled) args += listOf("-map", if (copyAll) "0:V" else "0:V:0")
         if (audio != AudioSettings.Disabled) {
             args += if (tracks.size == info.audio.size) listOf("-map", "0:a") else tracks.flatMap { listOf("-map", "0:${it.index}") }
+        }
+        if (s.audio != AudioSettings.Disabled) {
             val dropped = info.audio - tracks.toSet()
             if (dropped.isNotEmpty()) notes += Note.AudioDropped(dropped.map { it.codec.ifEmpty { "?" } }.distinct(), undecodable = dropped.any { !Compatibility.canDecodeAudio(it.codec) })
         }
         if (video != VideoSettings.Disabled) {
             args += subtitles(info, c, notes)
+            if (info.videoCount > 1 && !copyAll) notes += Note.OtherVideoDropped
             if (c == Container.MKV) args += info.attachments.flatMap { listOf("-map", "0:$it") }
         }
+
+        if (info.hasCover) notes += Note.CoverDropped
 
         when (video) {
             VideoSettings.Disabled -> args += "-vn"
@@ -82,7 +87,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         if ((s.startUs != null || s.endUs != null) && (video == VideoSettings.Copy || audio == AudioSettings.Copy)) {
             args += listOf("-avoid_negative_ts", "make_zero")
         }
-        if (s.startUs != null && s.endUs != null && s.endUs <= s.startUs) problems += Problem.EndBeforeStart
+        if (s.endUs != null && s.endUs <= (s.startUs ?: 0)) problems += Problem.EndBeforeStart
         if (c.isQuickTime || c == Container.M4A) args += listOf("-movflags", "+faststart")
         args += extraArgs
         args += listOf("-f", c.muxer, output)
@@ -211,8 +216,9 @@ class CommandBuilder(private val hw: HardwareEncoders) {
 
     /** All tags are set first because zscale finds no conversion path when one is missing */
     private fun toneMap(v: VideoStream): List<String> {
+        val tags = colorTags(v).let { if (v.isRgb) it.copy(space = "gbr") else it }
         return listOf(
-            colorTags(v).setparams, "zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709",
+            tags.setparams, "zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709",
             "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv",
         )
     }
@@ -229,14 +235,15 @@ class CommandBuilder(private val hw: HardwareEncoders) {
 
     /** The tags of the source, with the missing ones filled in the way players guess them */
     private fun colorTags(v: VideoStream): ColorTags {
-        if (v.hasBogusColorTags || v.isRgb) return ColorTags.BT709
+        if (v.hasBogusColorTags) return ColorTags.BT709
         val guess = when {
             v.isHdr -> ColorTags.BT2020
+            v.isRgb -> ColorTags.BT709
             v.displayHeight in 1..576 -> ColorTags.BT601
             else -> ColorTags.BT709
         }
         fun String?.or(default: String) = if (this == null || this == "unknown" || this == "unspecified") default else this
-        return ColorTags(v.colorSpace.or(guess.space), v.colorPrimaries.or(guess.primaries), v.colorTransfer.or(guess.transfer))
+        return ColorTags(if (v.isRgb) guess.space else v.colorSpace.or(guess.space), v.colorPrimaries.or(guess.primaries), v.colorTransfer.or(guess.transfer))
     }
 
     companion object {
@@ -371,4 +378,9 @@ sealed interface Note {
 
     /** Audio tracks left out: FFmpeg has no decoder for them ([undecodable]), or the container holds only one track */
     data class AudioDropped(val codecs: List<String>, val undecodable: Boolean) : Note
+
+    /** Only the first of several video tracks is used */
+    data object OtherVideoDropped : Note
+
+    data object CoverDropped : Note
 }

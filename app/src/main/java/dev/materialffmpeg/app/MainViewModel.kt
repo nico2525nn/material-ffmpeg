@@ -67,10 +67,10 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     val command = saved.getMutableStateFlow("command", "ffmpeg -i {in} -c:v libx264 -preset veryfast -crf 23 -c:a aac {out.mp4}")
 
     /** Text fields whose text is not valid. Nothing runs meanwhile: the settings still hold the last valid value */
-    private val _invalidFields = MutableStateFlow<Set<String>>(emptySet())
-    val invalidFields: StateFlow<Set<String>> = _invalidFields.asStateFlow()
+    private val _invalidFields = MutableStateFlow<Set<Any>>(emptySet())
+    val invalidFields: StateFlow<Set<Any>> = _invalidFields.asStateFlow()
 
-    fun setFieldValid(field: String, valid: Boolean) = _invalidFields.update { if (valid) it - field else it + field }
+    fun setFieldValid(field: Any, valid: Boolean) = _invalidFields.update { if (valid) it - field else it + field }
 
     /** Rebuild the command when the HW self-test results change */
     val hwTesting = mff.selfTest.running
@@ -123,7 +123,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
             } catch (e: Exception) {
                 Log.w(TAG, "loading $key failed", e)
                 requested.remove(key)
-                _loadErrors.update { it + (key to (e.message ?: e.toString())) }
+                _loadErrors.update { it + (key to mff.messageOf(e)) }
             }
         }
     }
@@ -172,6 +172,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
     /** [restored]: the settings to go on with instead of the defaults, after Android recreated the process */
     private fun read(uri: Uri, restored: OutputSettings?) {
         saved[KEY_URI] = uri
+        saved[KEY_SETTINGS] = restored?.let { Json.encodeToString(OutputSettings.serializer(), it) }
         val previous = opening
         opening = viewModelScope.launch(Dispatchers.IO) {
             previous?.cancelAndJoin() // or its result would replace this one
@@ -195,7 +196,7 @@ class MainViewModel(app: Application, private val saved: SavedStateHandle) : And
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "probe $uri failed", e)
-                _input.value = Input(file, error = e.message.orEmpty()) // blank = generic message in the UI
+                _input.value = Input(file, error = mff.messageOf(e))
             }
         }
     }

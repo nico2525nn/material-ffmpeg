@@ -1,5 +1,7 @@
 package dev.materialffmpeg.engine
 
+import java.io.IOException
+
 enum class Tool(internal val id: Int) {
     FFMPEG(0),
     FFPROBE(1),
@@ -63,3 +65,9 @@ sealed interface EngineEvent {
  * Never returned by ffmpeg / ffprobe, which return 0..255 or a negative AVERROR.
  */
 const val ENGINE_FAILURE: Int = Int.MIN_VALUE
+
+/** The engine process did not come up */
+class EngineStartException : IOException("the engine did not start")
+
+/** The run took longer than its timeout */
+class EngineTimeoutException : IOException("the engine did not finish in time")

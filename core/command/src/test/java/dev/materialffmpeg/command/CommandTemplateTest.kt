@@ -36,6 +36,7 @@ class CommandTemplateTest {
     fun baseNameIsAFileName() {
         assertEquals("My Video", CommandTemplate.baseName("My Video.mp4"))
         assertEquals("primary_Movies_100_ done", CommandTemplate.baseName("primary/Movies/100% done.mkv"))
+        assertEquals("Q_ 1_2", CommandTemplate.baseName("Q? 1:2.mp4"))
         assertEquals("output", CommandTemplate.baseName(".mp4"))
     }
 }

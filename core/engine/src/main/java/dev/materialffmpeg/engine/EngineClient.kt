@@ -40,6 +40,7 @@ class EngineClient private constructor(context: Context) {
      * The engine is only as important to Android as the calling process: hold a foreground service for long jobs.
      *
      * @param stallTimeoutMs emit [EngineEvent.Stalled] when progress does not advance for this long (0 = off)
+     * @param timeoutMs end the run with [EngineTimeoutException] after this long, not counting the wait for other runs (0 = off)
      * @param run handle to cancel this run; use a new one for each call
      */
     fun execute(
@@ -47,12 +48,13 @@ class EngineClient private constructor(context: Context) {
         args: List<String>,
         withProgress: Boolean = true,
         stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
+        timeoutMs: Long = 0,
         run: EngineRun = EngineRun(),
     ): Flow<EngineEvent> = callbackFlow {
         mutex.lock()
         var conn: ServiceConnection? = null
         var death: CompletableDeferred<Unit>? = null
-        var startTimeout: Job? = null
+        val timers = mutableListOf<Job>()
         try {
             previousDeath?.let { withTimeoutOrNull(PREVIOUS_EXIT_TIMEOUT_MS) { it.await() } }
             val processDeath = CompletableDeferred<Unit>()
@@ -61,15 +63,19 @@ class EngineClient private constructor(context: Context) {
 
             // Does not wait for the engine, which may never answer
             run.onCancelledBeforeStart {
-                if (run.end() != State.ENDED) {
+                if (run.giveUp()) {
                     trySend(EngineEvent.CancelledBeforeStart)
                     close()
                 }
             }
             // onServiceConnected never comes when the process dies while starting (missing library, full storage)
-            startTimeout = launch {
+            timers += launch {
                 delay(START_TIMEOUT_MS)
-                if (!run.wasStarted && run.end() != State.ENDED) close(IOException("the engine did not start"))
+                if (run.giveUp()) close(EngineStartException())
+            }
+            if (timeoutMs > 0) timers += launch {
+                delay(timeoutMs)
+                close(EngineTimeoutException())
             }
 
             val callback = object : IJobCallback.Stub() {
@@ -131,7 +137,7 @@ class EngineClient private constructor(context: Context) {
         }
 
         awaitClose {
-            startTimeout?.cancel() // the flow only completes with it
+            timers.forEach { it.cancel() } // the flow only completes with them
             if (run.end() == State.STARTED) run.kill()
             // The process only exits after a job. Without one, the next run must not wait for its death
             if (!run.wasStarted) death?.complete(Unit)
@@ -172,7 +178,7 @@ class EngineClient private constructor(context: Context) {
 
     companion object {
         /** Longer than a graceful cancel can take, or the next run would bind to a process that is already used */
-        private const val PREVIOUS_EXIT_TIMEOUT_MS = EngineService.GRACEFUL_TIMEOUT_MS + 2_000L
+        private const val PREVIOUS_EXIT_TIMEOUT_MS = EngineRun.DEFAULT_GRACE_MS + 2_000L
         /** Normally about a second; the first start after an update takes longer on slow devices */
         private const val START_TIMEOUT_MS = 20_000L
         const val DEFAULT_STALL_TIMEOUT_MS = 30_000L

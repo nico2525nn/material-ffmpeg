@@ -94,7 +94,7 @@ fun CommandScreen(
                     else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
                 // Results of jobs started elsewhere (the main screen) are not shown here
-                is JobState.Done -> if (job.title == COMMAND_JOB) Text(
+                is JobState.Done -> if (job.kind == JobKind.COMMAND) Text(
                     listOfNotNull(
                         stringResource(R.string.done),
                         formatDuration(job.elapsedMs * 1000),
@@ -102,7 +102,7 @@ fun CommandScreen(
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall,
                 )
-                is JobState.Failed -> if (job.title == COMMAND_JOB) Text(job.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                is JobState.Failed -> if (job.kind == JobKind.COMMAND) Text(job.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
                 JobState.Idle -> Unit
             }
             Surface(

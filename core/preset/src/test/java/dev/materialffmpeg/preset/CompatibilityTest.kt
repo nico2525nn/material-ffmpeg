@@ -92,6 +92,19 @@ class CompatibilityTest {
         assertEquals(listOf(Note.SubtitlesDropped(Container.MP4, listOf("hdmv_pgs_subtitle"))), notes)
     }
 
+    /** The font is kept in MKV, the cover does not turn into a video track */
+    @Test
+    fun attachmentsAreKeptWithoutTheCover() {
+        val x264 = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, inputs.getValue("attachments.mkv").video!!).copy(preset = "ultrafast")
+        for (video in listOf(VideoSettings.Copy, x264)) {
+            val (out, log) = run(Case("attachments.mkv", OutputSettings(Container.MKV, video, AudioSettings.Copy)))
+            assertTrue(log, out != null)
+            val info = probe(out!!)
+            assertEquals(listOf(1, 1, false), listOf(info.videoCount, info.attachments.size, info.hasCover))
+        }
+        assertEquals(listOf(Note.CoverDropped), builder.build(CommandBuilder.defaults(inputs.getValue("attachments.mkv")), inputs.getValue("attachments.mkv"), "", "").notes)
+    }
+
     // --- Running ---------------------------------------------------------------------------
 
     private data class Case(val input: String, val settings: OutputSettings)
@@ -154,6 +167,15 @@ class CompatibilityTest {
                 s("-map 0 -map 1 -map 2 -map 3 -map 4 -map 5 -c:v libx264 -pix_fmt yuv420p -c:a:0 libmp3lame -c:a:1 flac -c:s:0 srt -c:s:1 ass -c:s:2 copy"))
             make("timecode.mov", video("320x180"), audio("stereo", 48000), listOf("-i", File(dir, "s.srt").path),
                 s("-c:v libx264 -pix_fmt yuv420p -c:a pcm_s16le -c:s mov_text -timecode 01:00:00:00"))
+            // What fan-subtitled files look like: a font and a cover, much smaller than the (odd-sized) video
+            File(dir, "font.ttf").writeBytes(ByteArray(64))
+            exec(listOf("ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x64", "-frames:v", "1", File(dir, "cover.jpg").path))
+            make("attachments.mkv", video("321x181"), audio("stereo", 48000),
+                s("-c:v ffv1 -pix_fmt yuv444p -c:a aac"),
+                listOf("-attach", File(dir, "font.ttf").path, "-metadata:s:t:0", "mimetype=application/x-truetype-font", "-metadata:s:t:0", "filename=font.ttf",
+                    "-attach", File(dir, "cover.jpg").path, "-metadata:s:t:1", "mimetype=image/jpeg", "-metadata:s:t:1", "filename=cover.jpg"))
+            make("two-videos.mp4", video("320x180"), video("160x90"), audio("stereo", 48000), s("-map 0 -map 1 -map 2 -c:v libx264 -pix_fmt yuv420p -c:a aac"))
+            make("planar.mov", video("320x180"), audio("stereo", 48000), s("-c:v libx264 -pix_fmt yuv420p -c:a pcm_f32be"))
             make("vp9.mkv", video("320x180"), audio("stereo", 48000), listOf("-i", File(dir, "s.srt").path), s("-c:v libvpx-vp9 -cpu-used 8 -deadline realtime -c:a libopus -c:s srt"))
             make("hdr10.mkv", video("320x180", "format=yuv420p10le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=tv"), s("-c:v ffv1"))
             make("hlg-untagged.mkv", video("320x180", "format=yuv420p10le,setparams=color_trc=arib-std-b67"), s("-c:v ffv1"))
@@ -166,8 +188,9 @@ class CompatibilityTest {
             make("call.mp3", audio("mono", 8000))
             make("hires.flac", audio("stereo", 96000))
             make("surround.wav", audio("5.1", 44100))
-            inputs = dir.listFiles()!!.filter { it.name != "s.srt" && it.name != "p.sup" }.associate { it.name to probe(it) }.toSortedMap()
+            inputs = dir.listFiles()!!.filter { it.name !in setOf("s.srt", "p.sup", "font.ttf", "cover.jpg") }.associate { it.name to probe(it) }.toSortedMap()
             check(inputs.getValue("subs.mkv").subtitles.size == 3)
+            check(inputs.getValue("attachments.mkv").let { it.hasCover && it.attachments.size == 1 })
         }
 
         @JvmStatic @AfterClass

@@ -2,8 +2,10 @@ package dev.materialffmpeg.app
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.StringRes
 import dev.materialffmpeg.engine.EngineClient
 import dev.materialffmpeg.engine.EngineEvent
+import dev.materialffmpeg.engine.EngineTimeoutException
 import dev.materialffmpeg.engine.LogStream
 import dev.materialffmpeg.engine.Tool
 import dev.materialffmpeg.preset.EncoderEntry
@@ -12,7 +14,6 @@ import dev.materialffmpeg.preset.FfmpegHelp
 import dev.materialffmpeg.preset.MediaInfo
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 
@@ -27,7 +28,7 @@ class EngineQueries(
 ) {
     /** Gets media info with ffprobe */
     suspend fun probe(uri: android.net.Uri): MediaInfo {
-        val run = run(Tool.FFPROBE, MediaInfo.PROBE_ARGS + uri.toString(), PROBE_TIMEOUT_MS)
+        val run = run(Tool.FFPROBE, MediaInfo.PROBE_ARGS + uri.toString(), PROBE_TIMEOUT_MS, R.string.error_timeout_file)
         check(run.finished.returnCode == 0) { failureMessage(run) }
         return MediaInfo.parse(run.stdout)
     }
@@ -54,7 +55,7 @@ class EngineQueries(
     private suspend fun <T> cached(file: String, args: List<String>, parse: (String) -> T): T = helpMutex.withLock {
         val f = File(helpDir, file)
         if (f.exists()) return parse(f.readText())
-        val run = run(Tool.FFMPEG, args, HELP_TIMEOUT_MS)
+        val run = run(Tool.FFMPEG, args, HELP_TIMEOUT_MS, R.string.error_timeout)
         check(run.finished.returnCode == 0) {
             context.getString(R.string.error_command_failed, "ffmpeg " + args.joinToString(" ")) + "\n" + failureMessage(run)
         }
@@ -71,18 +72,20 @@ class EngineQueries(
         run.finished.errors.joinToString("\n").ifEmpty { context.getString(R.string.error_exit_code, run.finished.returnCode) }
 
     /** The timeout matters because the engine is blocked for everything else until the tool ends */
-    private suspend fun run(tool: Tool, args: List<String>, timeoutMs: Long): Run = selfTest.pausedWhile {
+    private suspend fun run(tool: Tool, args: List<String>, timeoutMs: Long, @StringRes timeoutMessage: Int): Run = selfTest.pausedWhile {
         val out = StringBuilder()
         var finished: EngineEvent.Finished? = null
-        withTimeoutOrNull(timeoutMs) {
-            engine.execute(tool, args, withProgress = false, stallTimeoutMs = 0).collect { e ->
+        try {
+            engine.execute(tool, args, withProgress = false, stallTimeoutMs = 0, timeoutMs = timeoutMs).collect { e ->
                 when (e) {
                     is EngineEvent.Log -> if (e.stream == LogStream.STDOUT) out.appendLine(e.line)
                     is EngineEvent.Finished -> finished = e
                     else -> Unit
                 }
             }
-        } ?: throw IOException(context.getString(R.string.error_timeout))
+        } catch (e: EngineTimeoutException) {
+            throw IOException(context.getString(timeoutMessage), e)
+        }
         Run(out.toString(), finished ?: throw IOException(context.getString(R.string.error_engine_crashed)))
     }
 

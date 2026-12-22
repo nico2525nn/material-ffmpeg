@@ -59,6 +59,10 @@ android {
         }
     }
 
+    // Compressed in the APK and extracted at installation. That takes about 30 MB more on the device, but halves the
+    // download, which GitHub serves in full for every update (Play would compress it by itself)
+    packaging { jniLibs { useLegacyPackaging = true } }
+
     signingConfigs {
         if (releaseStoreFile != null) {
             create("release") {
@@ -137,6 +141,7 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
 
+    testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.kotlinx.coroutines.test)

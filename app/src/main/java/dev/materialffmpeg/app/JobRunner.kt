@@ -31,8 +31,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Title of jobs started from the command screen */
-const val COMMAND_JOB = "command"
+/** The screen a job was started from */
+enum class JobKind { BUILDER, COMMAND }
 
 data class InputFile(val uri: Uri, val name: String, val size: Long)
 
@@ -40,7 +40,7 @@ sealed interface JobState {
     data object Idle : JobState
 
     data class Running(
-        val title: String,
+        val kind: JobKind,
         /** The encoder or program in use; null while preparing or saving */
         val label: String?,
         val hardware: Boolean,
@@ -49,20 +49,24 @@ sealed interface JobState {
         val speed: Double,
         val etaSec: Long?,
         val stalled: Boolean,
+        /** The encode is done and the output is being copied to Downloads */
+        val saving: Boolean = false,
     ) : JobState
 
     data class Done(
-        val title: String,
+        val kind: JobKind,
         val outputs: List<Uri>,
         val mime: String,
         val inputSize: Long,
         val outputSize: Long,
         val elapsedMs: Long,
         val label: String,
+        /** The outputs belong together in a folder (HLS, DASH) and are useless one by one */
+        val isSet: Boolean = false,
     ) : JobState
 
     /** softwareRetry: the HW encoder may be to blame, so the same job can be offered with a SW encoder */
-    data class Failed(val title: String, val message: String, val softwareRetry: SettingsJob? = null) : JobState
+    data class Failed(val kind: JobKind, val message: String, val softwareRetry: SettingsJob? = null) : JobState
 }
 
 /** A job of the main screen */
@@ -105,7 +109,7 @@ class JobRunner(
             File(context.cacheDir, "cmd").deleteRecursively() // used until 0.2.1, which never emptied it
             val interrupted = store.deletePending() > 0 || workDir.exists()
             workDir.deleteRecursively()
-            if (interrupted) _state.compareAndSet(JobState.Idle, JobState.Failed("ffmpeg", context.getString(R.string.error_interrupted)))
+            if (interrupted) _state.compareAndSet(JobState.Idle, JobState.Failed(JobKind.BUILDER, context.getString(R.string.error_interrupted)))
         } catch (e: Exception) {
             Log.e(TAG, "could not clean up after the last run", e) // must not keep new jobs from starting
         }
@@ -120,7 +124,7 @@ class JobRunner(
      * Runs once with the given settings (no automatic HW -> SW fallback).
      * When the HW encoder may be the reason of a failure, Failed.softwareRetry offers the SW one.
      */
-    fun runSettings(request: SettingsJob) = launchJob("ffmpeg") {
+    fun runSettings(request: SettingsJob) = launchJob(JobKind.BUILDER) {
         val (input, info, settings, extraArgs) = request
         val spec = builder.build(settings, info, "", "", extraArgs).output
         val encode = settings.video as? VideoSettings.Encode
@@ -133,26 +137,26 @@ class JobRunner(
         val expected = (settings.endUs ?: info.durationUs) - (settings.startUs ?: 0)
         val label = encode?.encoder?.ffName ?: custom?.encoder ?: "copy"
         val result = discardOnError(outUri, name) {
-            execute("ffmpeg", label, hardware, Tool.FFMPEG, args, expectedUs = expected)
+            execute(JobKind.BUILDER, label, hardware, Tool.FFMPEG, args, expectedUs = expected)
         }
         when {
             cancelRequested -> {
                 if (store.delete(outUri)) JobState.Idle
-                else JobState.Failed("ffmpeg", context.getString(R.string.error_partial_left, name))
+                else JobState.Failed(JobKind.BUILDER, context.getString(R.string.error_partial_left, name))
             }
             result.partial -> {
                 discardOnError(outUri, name) { store.publish(outUri) }
-                JobState.Failed("ffmpeg", result.message)
+                JobState.Failed(JobKind.BUILDER, result.message)
             }
             result.succeeded -> {
                 discardOnError(outUri, name) { store.publish(outUri) }
-                JobState.Done("ffmpeg", listOf(outUri), spec.mime, input.size, store.describe(outUri).second,
+                JobState.Done(JobKind.BUILDER, listOf(outUri), spec.mime, input.size, store.describe(outUri).second,
                     SystemClock.elapsedRealtime() - started, label)
             }
             else -> {
                 val message = if (store.delete(outUri)) result.message
                 else result.message + "\n" + context.getString(R.string.error_partial_left, name)
-                JobState.Failed("ffmpeg", message, if (result.blameHardware) request.withSoftwareEncoder() else null)
+                JobState.Failed(JobKind.BUILDER, message, if (result.blameHardware) request.withSoftwareEncoder() else null)
             }
         }
     }
@@ -161,13 +165,13 @@ class JobRunner(
      * Command mode. {in} becomes the chosen file and {out.ext} a temporary file in the cache. On success everything
      * the command wrote there is copied to Downloads (Download/MaterialFFmpeg).
      */
-    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob(COMMAND_JOB) {
+    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob(JobKind.COMMAND) {
         val template = try {
             CommandTemplate(command)
         } catch (e: CommandLine.ParseException) {
-            return@launchJob JobState.Failed(COMMAND_JOB, context.getString(R.string.unterminated_quote, e.quote.toString()))
+            return@launchJob JobState.Failed(JobKind.COMMAND, context.getString(R.string.unterminated_quote, e.quote.toString()))
         }
-        if (template.needsInput && input == null) return@launchJob JobState.Failed(COMMAND_JOB, context.getString(R.string.error_no_input))
+        if (template.needsInput && input == null) return@launchJob JobState.Failed(JobKind.COMMAND, context.getString(R.string.error_no_input))
         workDir.mkdirs()
         val base = CommandTemplate.baseName(input?.name ?: "")
         val outputs = mutableListOf<File>()
@@ -177,16 +181,16 @@ class JobRunner(
         val tool = if (program == "ffprobe") Tool.FFPROBE else Tool.FFMPEG
         val started = SystemClock.elapsedRealtime()
         // ffprobe reports no progress
-        val result = execute(COMMAND_JOB, program, false, tool, args, expectedUs = if (tool == Tool.FFMPEG) info?.durationUs ?: 0 else 0)
+        val result = execute(JobKind.COMMAND, program, false, tool, args, expectedUs = if (tool == Tool.FFMPEG) info?.durationUs ?: 0 else 0)
         if (cancelRequested) return@launchJob JobState.Idle
-        if (!result.succeeded && !result.partial) return@launchJob JobState.Failed(COMMAND_JOB, result.message)
+        if (!result.succeeded && !result.partial) return@launchJob JobState.Failed(JobKind.COMMAND, result.message)
 
-        _state.value = JobState.Running(COMMAND_JOB, null, false, null, 0.0, null, false)
+        _state.value = JobState.Running(JobKind.COMMAND, null, false, null, 0.0, null, false, saving = true)
         val size = workDir.walk().filter { it.isFile }.sumOf { it.length() }
         val saved = saveToDownloads(outputs, base) ?: return@launchJob JobState.Idle
-        if (result.partial) return@launchJob JobState.Failed(COMMAND_JOB, result.message)
-        JobState.Done(COMMAND_JOB, saved, outputs.map(::mimeType).distinct().singleOrNull() ?: "*/*", input?.size ?: 0, size,
-            SystemClock.elapsedRealtime() - started, program)
+        if (result.partial) return@launchJob JobState.Failed(JobKind.COMMAND, result.message)
+        JobState.Done(JobKind.COMMAND, saved, outputs.map(::mimeType).distinct().singleOrNull() ?: "*/*", input?.size ?: 0, size,
+            SystemClock.elapsedRealtime() - started, program, isSet = saved.size > outputs.size)
     }
 
     /**
@@ -234,16 +238,16 @@ class JobRunner(
         if (!busy) _state.value = JobState.Idle
     }
 
-    private fun launchJob(title: String, block: suspend () -> JobState) {
+    private fun launchJob(kind: JobKind, block: suspend () -> JobState) {
         if (busy) return
         cancelRequested = false
         timedOut = false
         _log.value = emptyList()
-        _state.value = JobState.Running(title, null, false, null, 0.0, null, false)
+        _state.value = JobState.Running(kind, null, false, null, 0.0, null, false)
         job = scope.launch {
             _state.value = try {
                 recovery.join()
-                JobForegroundService.hold(context, onTimeout = { timedOut = true; run?.cancel() }) {
+                JobForegroundService.hold(context, onTimeout = { timedOut = true; run?.cancel(TIME_LIMIT_GRACE_MS) }) {
                     try {
                         selfTest.pausedWhile { block() }
                     } finally {
@@ -253,8 +257,8 @@ class JobRunner(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "job \"$title\" failed", e)
-                JobState.Failed(title, e.message ?: e.toString())
+                Log.e(TAG, "$kind job failed", e)
+                JobState.Failed(kind, context.messageOf(e))
             }
         }
     }
@@ -269,7 +273,7 @@ class JobRunner(
     )
 
     private suspend fun execute(
-        title: String, label: String, hardware: Boolean, tool: Tool, args: List<String>, expectedUs: Long,
+        kind: JobKind, label: String, hardware: Boolean, tool: Tool, args: List<String>, expectedUs: Long,
     ): Result {
         var finished: EngineEvent.Finished? = null
         var crashed = false
@@ -277,7 +281,7 @@ class JobRunner(
         var framesSeen = false
         var outTimeUs = 0L
         var finalizing = false
-        _state.value = JobState.Running(title, label, hardware, if (expectedUs > 0) 0f else null, 0.0, null, false)
+        _state.value = JobState.Running(kind, label, hardware, if (expectedUs > 0) 0f else null, 0.0, null, false)
         val run = EngineRun().also { this.run = it }
         if (cancelRequested || timedOut) run.cancel() // pressed while the job was still preparing
         engine.execute(tool, args, stallTimeoutMs = if (hardware) HW_STALL_MS else SW_STALL_MS, run = run).collect { e ->
@@ -296,14 +300,14 @@ class JobRunner(
                     _state.update { s -> (s as? JobState.Running)?.copy(fraction = fraction, speed = p.speed.takeIf { !it.isNaN() } ?: 0.0, etaSec = eta, stalled = false) ?: s }
                 }
                 is EngineEvent.Stalled -> {
-                    // Opening a slow input and finishing the file take their time as well, so only a stop in the middle
-                    // of the encode (or a very long one at its start) is taken for a hung HW encoder and ended here
+                    // A hung HW encoder is ended here. Opening a slow input and finishing the file take their time as well,
+                    // so those get longer than the middle of the encode
                     val nearEnd = expectedUs > 0 && outTimeUs >= expectedUs - maxOf(2_000_000, expectedUs / 50)
                     when {
                         finalizing -> Unit
-                        hardware && !nearEnd && (framesSeen || e.idleMs >= SW_STALL_MS) -> {
+                        hardware && e.idleMs >= (if (!framesSeen) HW_START_STALL_MS else if (nearEnd) HW_END_STALL_MS else HW_STALL_MS) -> {
                             hwStalled = true
-                            run.cancel(graceful = false)
+                            run.cancel(graceMs = 0)
                         }
                         else -> _state.update { s -> (s as? JobState.Running)?.copy(stalled = true) ?: s }
                     }
@@ -315,16 +319,16 @@ class JobRunner(
         }
         val f = finished
         return when {
+            f?.succeeded == true -> Result(true, "") // also when a limit was reached at the last moment
             timedOut -> if (f?.returnCode == EXIT_SIGINT && !f.emptyOutput) Result(false, context.getString(R.string.error_time_limit_saved), partial = true)
             else Result(false, context.getString(R.string.error_time_limit))
             hwStalled -> Result(false, context.getString(R.string.error_hw_not_responding), blameHardware = true)
             crashed || f == null -> Result(false, context.getString(R.string.error_engine_crashed), blameHardware = hardware)
             f.emptyOutput -> Result(false, context.getString(R.string.error_empty_output), blameHardware = hardware)
             // The reason comes from FFmpeg's log levels (error or worse) and the engine, not from guessing at text
-            !f.succeeded -> Result(false, summarize(f.errors).ifEmpty {
+            else -> Result(false, summarize(f.errors).ifEmpty {
                 context.getString(if (f.engineFailure) R.string.error_engine_crashed else R.string.error_exit_code, f.returnCode)
             }, blameHardware = hardware && f.returnCode !in FILE_ERRORS)
-            else -> Result(true, "")
         }
     }
 
@@ -349,7 +353,11 @@ class JobRunner(
 
     private companion object {
         const val HW_STALL_MS = 15_000L
+        const val HW_START_STALL_MS = 60_000L
+        const val HW_END_STALL_MS = 120_000L
         const val SW_STALL_MS = 60_000L
+        /** +faststart rewrites the whole file */
+        const val TIME_LIMIT_GRACE_MS = 10 * 60_000L
         const val MAX_LOG = 2000
         const val EXIT_SIGINT = 255
         /** AVERROR(EPERM, ENOENT, EIO, EACCES, ENOSPC, EROFS) */

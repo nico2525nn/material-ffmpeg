@@ -26,13 +26,17 @@ object Compatibility {
         Container.MP4 -> codec in setOf("aac", "mp3", "alac", "ac3", "eac3", "opus", "flac")
         Container.MOV -> codec in setOf("aac", "mp3", "alac", "ac3", "pcm_s16le", "pcm_s24le")
         Container.WEBM -> codec in setOf("opus", "vorbis")
-        Container.MKV -> canDecodeAudio(codec)
+        Container.MKV -> canDecodeAudio(codec) && (!codec.startsWith("pcm_") || codec in MKV_PCM)
         Container.M4A -> codec in setOf("aac", "alac")
         Container.MP3 -> codec == "mp3"
         Container.OPUS -> codec == "opus"
         Container.FLAC -> codec == "flac"
         Container.WAV -> codec in setOf("pcm_s16le", "pcm_s24le", "pcm_f32le", "pcm_u8")
     }
+
+    private val MKV_PCM = setOf(
+        "pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_s16be", "pcm_s24be", "pcm_s32be", "pcm_f32le", "pcm_f64le",
+    )
 
     /**
      * Audio FFmpeg only recognizes (iPhones add a spatial audio track in apple_apac next to the AAC one).

@@ -16,8 +16,12 @@ data class MediaInfo(
     val video: VideoStream?,
     val audio: List<AudioStream>,
     val subtitles: List<SubtitleStream> = emptyList(),
-    /** Indexes of the attachments (fonts, covers) that carry the name and type Matroska needs */
+    /** Indexes of the attached files (fonts) that carry the name and type Matroska needs */
     val attachments: List<Int> = emptyList(),
+    /** Video tracks, cover pictures not counted */
+    val videoCount: Int = if (video == null) 0 else 1,
+    /** FFmpeg presents covers as video tracks. Written as such they would become a second video, so they are left out */
+    val hasCover: Boolean = false,
 ) {
     val hasVideo get() = video != null
     val hasAudio get() = audio.isNotEmpty()
@@ -72,9 +76,10 @@ data class MediaInfo(
                     .map { SubtitleStream(it.int("index") ?: 0, it.str("codec_name") ?: "") },
                 attachments = streams.filter { s ->
                     val tags = s["tags"]?.jsonObject
-                    (s.str("codec_type") == "attachment" || s.isAttachedPicture()) &&
-                        tags?.str("filename") != null && tags.str("mimetype") != null
+                    s.str("codec_type") == "attachment" && tags?.str("filename") != null && tags.str("mimetype") != null
                 }.mapNotNull { it.int("index") },
+                videoCount = streams.count { it.str("codec_type") == "video" && !it.isAttachedPicture() },
+                hasCover = streams.any { it.isAttachedPicture() },
             )
         }
 

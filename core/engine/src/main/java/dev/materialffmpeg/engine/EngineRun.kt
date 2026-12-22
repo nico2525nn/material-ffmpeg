@@ -22,15 +22,15 @@ class EngineRun {
      * Cancels this run, and only this one. Works at any time: before the tool was started it is not started at all
      * ([EngineEvent.CancelledBeforeStart]), and after the end it does nothing.
      *
-     * @param graceful true sends SIGINT so the output is finalized, and kills the process if that takes too long;
-     *   false kills it immediately
+     * @param graceMs how long the tool may take to finalize the output after SIGINT before its process is killed;
+     *   0 kills it immediately
      */
-    fun cancel(graceful: Boolean = true) {
+    fun cancel(graceMs: Long = DEFAULT_GRACE_MS) {
         val (target, notify) = synchronized(lock) {
             cancelRequested = true
             engine.takeIf { state == State.STARTED } to onCancelled.takeIf { state == State.WAITING }
         }
-        target?.cancelQuietly(graceful)
+        target?.cancelQuietly(graceMs)
         notify?.invoke()
     }
 
@@ -58,18 +58,27 @@ class EngineRun {
     /** Ends the run and returns the state it was in; [State.ENDED] means someone else ended it first */
     internal fun end(): State = synchronized(lock) { state.also { state = State.ENDED } }
 
+    /** Ends the run unless it was started, in one step so it cannot start in between. Returns whether it ended it */
+    internal fun giveUp(): Boolean = synchronized(lock) {
+        (state == State.WAITING).also { if (it) state = State.ENDED }
+    }
+
     /** The tool was handed to the engine, so its process exits sooner or later */
     internal val wasStarted get() = synchronized(lock) { engine != null }
 
     /** Nobody is listening any more: the result is worthless, so do not spend time on finalizing it */
-    internal fun kill() = synchronized(lock) { engine }?.cancelQuietly(graceful = false)
+    internal fun kill() = synchronized(lock) { engine }?.cancelQuietly(0)
 
     /** The engine may already be dead (job finished, crashed, killed); that is the only failure ignored */
-    private fun IEngine.cancelQuietly(graceful: Boolean) {
+    private fun IEngine.cancelQuietly(graceMs: Long) {
         try {
-            cancel(graceful)
+            cancel(graceMs)
         } catch (e: RemoteException) {
             Log.d(EngineService.TAG, "cancel: engine already gone ($e)")
         }
+    }
+
+    companion object {
+        const val DEFAULT_GRACE_MS = 5_000L
     }
 }

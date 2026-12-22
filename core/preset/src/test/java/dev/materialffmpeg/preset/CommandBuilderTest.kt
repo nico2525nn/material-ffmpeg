@@ -234,6 +234,20 @@ libx264 AVOptions:
     }
 
     @Test
+    fun losingAllAudioIsReported() {
+        val base = probe()
+        val info = base.copy(audio = listOf(base.audio[0].copy(index = 1, codec = "ac4")))
+        val r = build(CommandBuilder.defaults(info), info)
+        assertTrue(r.problems.isEmpty())
+        assertEquals(listOf(Note.AudioDropped(listOf("ac4"), undecodable = true)), r.notes)
+    }
+
+    @Test
+    fun endAtZeroIsAProblem() {
+        assertEquals(listOf(Problem.EndBeforeStart), build(OutputSettings(Container.MP4, VideoSettings.Copy, AudioSettings.Copy, endUs = 0)).problems)
+    }
+
+    @Test
     fun timeDoesNotDependOnTheLocale() {
         val before = java.util.Locale.getDefault()
         try {

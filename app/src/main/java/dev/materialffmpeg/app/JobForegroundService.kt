@@ -27,7 +27,6 @@ import kotlinx.coroutines.withContext
 class JobForegroundService : Service() {
 
     private var lastStartId = 0
-    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -42,7 +41,7 @@ class JobForegroundService : Service() {
             Log.w(TAG, "running the job without a foreground service", e)
         }
         // Already over: startForeground still had to be called once
-        if (onTimeout == null) finish() else acquireWakeLock()
+        if (onTimeout == null) finish()
         return START_NOT_STICKY
     }
 
@@ -54,29 +53,14 @@ class JobForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        releaseWakeLock()
         if (service === this) service = null
         super.onDestroy()
     }
 
     /** Does nothing to a newer start that is still on its way (that is what the start id is for) */
     private fun finish() {
-        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(lastStartId)
-    }
-
-    // No timeout: a job takes as long as it takes, and the lock goes with the service or the process
-    @SuppressLint("WakelockTimeout")
-    private fun acquireWakeLock() {
-        if (wakeLock != null) return
-        wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "materialffmpeg:job").apply { acquire() }
-    }
-
-    private fun releaseWakeLock() {
-        wakeLock?.release()
-        wakeLock = null
     }
 
     private fun notification() = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -109,15 +93,27 @@ class JobForegroundService : Service() {
         /** Non-null while a job holds the service */
         private var onTimeout: (() -> Unit)? = null
 
-        /** Runs [block] with the service in the foreground. [onTimeout] must stop the job. One job at a time */
+        /**
+         * Runs [block] with the service in the foreground and the CPU awake. [onTimeout] must stop the job. The wake lock
+         * outlasts the service: after a timeout the file is still being finished. One job at a time
+         */
         suspend fun <T> hold(context: Context, onTimeout: () -> Unit, block: suspend () -> T): T {
+            // No timeout: a job takes as long as it takes, and Android releases the lock with the process
+            @SuppressLint("WakelockTimeout")
+            val wakeLock = context.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "materialffmpeg:job").apply { acquire() }
             try {
                 withContext(Dispatchers.Main.immediate) {
                     this@Companion.onTimeout = onTimeout
-                    ContextCompat.startForegroundService(context, Intent(context, JobForegroundService::class.java))
+                    try {
+                        ContextCompat.startForegroundService(context, Intent(context, JobForegroundService::class.java))
+                    } catch (e: IllegalStateException) { // ForegroundServiceStartNotAllowedException
+                        Log.w(TAG, "running the job without a foreground service", e)
+                    }
                 }
                 return block()
             } finally {
+                wakeLock.release()
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
                     this@Companion.onTimeout = null
                     service?.finish()

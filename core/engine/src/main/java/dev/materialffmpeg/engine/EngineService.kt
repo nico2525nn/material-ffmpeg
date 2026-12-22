@@ -59,17 +59,17 @@ class EngineService : Service() {
                 .start()
         }
 
-        override fun cancel(graceful: Boolean) = this@EngineService.cancel(graceful)
+        override fun cancel(graceMs: Long) = this@EngineService.cancel(graceMs)
     }
 
-    private fun cancel(graceful: Boolean) {
+    private fun cancel(graceMs: Long) {
         if (!running.get()) return
-        if (!graceful) {
+        if (graceMs <= 0) {
             Process.killProcess(Process.myPid())
             return
         }
         FfmpegNative.nativeCancel()
-        main.postDelayed({ if (running.get()) Process.killProcess(Process.myPid()) }, GRACEFUL_TIMEOUT_MS)
+        main.postDelayed({ if (running.get()) Process.killProcess(Process.myPid()) }, graceMs)
     }
 
     private fun runJob(tool: Int, args: Array<String>, withProgress: Boolean, stallTimeoutMs: Long, cb: IJobCallback) {
@@ -195,7 +195,6 @@ class EngineService : Service() {
     internal companion object {
         const val TAG = "MffEngine"
         const val ALREADY_USED = "engine process already used"
-        const val GRACEFUL_TIMEOUT_MS = 5_000L
         private const val READER_JOIN_MS = 2_000L
         private const val MAX_LINE_BYTES = 64 * 1024
         private const val EXIT_DELAY_MS = 200L

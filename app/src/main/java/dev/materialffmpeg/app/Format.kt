@@ -1,6 +1,7 @@
 package dev.materialffmpeg.app
 
 import java.util.Locale
+import kotlin.math.roundToLong
 
 /** 1:05 / 1:02:03 */
 fun formatDuration(us: Long): String {
@@ -75,7 +76,7 @@ fun parseTime(text: String): Long? {
         if (!p.all { it.isDigit() || it == '.' }) return null // toDouble also takes 1e3, NaN and -0
         seconds = seconds * 60 + n
     }
-    return (seconds * 1_000_000).toLong()
+    return (seconds * 1_000_000).roundToLong()
 }
 
 /** Keyboards of some languages type their own digits and decimal separators */

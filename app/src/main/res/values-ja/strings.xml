@@ -118,10 +118,15 @@
     <string name="busy">実行中のジョブが終わるまでお待ちください</string>
     <string name="error_time_limit_saved">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。そこまでの分は保存しました</string>
     <string name="error_no_input">{in} に使うファイルを先に選んでください</string>
-    <string name="error_timeout">応答がありません。ファイルを利用できない可能性があります</string>
     <string name="error_unsupported_link">開けるのはファイルだけです</string>
     <string name="problem_invalid_field">印の付いた欄を直してください</string>
     <string name="note_subtitles_dropped">%1$s に入らない字幕は省かれます: %2$s</string>
     <string name="note_audio_undecodable">FFmpeg がデコードできない音声は省かれます: %1$s</string>
     <string name="note_audio_single">音声は最初の 1 本だけを使います</string>
+    <string name="error_engine_start">エンジンを起動できませんでした</string>
+    <string name="error_timeout">エンジンから応答がありません</string>
+    <string name="error_timeout_file">応答がありません。ファイルを利用できない可能性があります</string>
+    <string name="saving">保存中…</string>
+    <string name="note_video_single">映像は最初の 1 本だけを使います</string>
+    <string name="note_cover_dropped">表紙の画像は省かれます</string>
 </resources>

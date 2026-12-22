@@ -24,8 +24,11 @@ class CommandTemplate(command: String) {
         private const val IN = "{in}"
         private val OUT = Regex("""\{out\.([A-Za-z0-9]+)\}""")
 
-        /** [name] without its extension, usable as a file name. % would start a pattern in image and segment outputs */
+        /**
+         * [name] without its extension, usable as a file name. MediaStore replaces the characters FAT does not allow, which
+         * would break references between saved files, and % starts a pattern in image and segment outputs
+         */
         fun baseName(name: String): String =
-            name.substringBeforeLast('.').replace(Regex("""[/\\%\p{Cntrl}]"""), "_").trim().take(80).ifEmpty { "output" }
+            name.substringBeforeLast('.').replace(Regex("""[/\\:*?"<>|%\p{Cntrl}]"""), "_").trim().take(80).ifEmpty { "output" }
     }
 }

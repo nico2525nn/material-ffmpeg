@@ -69,7 +69,7 @@ class EngineTest {
         val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=30 -t 60 -c:v mpeg4 ${out.absolutePath}", run = handle) { e ->
             if (!cancelled && e is EngineEvent.ProgressUpdate && e.progress.outTimeUs > 1_000_000) {
                 cancelled = true
-                handle.cancel(graceful = true)
+                handle.cancel()
             }
         }
         assertEquals(r.log, 255, r.returnCode)
@@ -119,8 +119,8 @@ class EngineTest {
     fun lateCancelDoesNotHitTheNextRun() = runBlocking {
         val handle = EngineRun()
         assertEquals(0, run("ffmpeg -version", run = handle).returnCode)
-        handle.cancel(graceful = false)
-        val r = run("ffmpeg -version") { handle.cancel(graceful = false) }
+        handle.cancel(graceMs = 0)
+        val r = run("ffmpeg -version") { handle.cancel(graceMs = 0) }
         assertEquals(r.log, 0, r.returnCode)
     }
 
@@ -175,7 +175,7 @@ class EngineTest {
         val r = run("ffmpeg -y -re -f lavfi -i testsrc2=s=320x240:r=0.1 -t 30 -c:v mpeg4 ${out.absolutePath}", stallTimeoutMs = 2_000, run = handle) { e ->
             if (!cancelled && e is EngineEvent.Stalled) {
                 cancelled = true
-                handle.cancel(graceful = false)
+                handle.cancel(graceMs = 0)
             }
         }
         val seconds = (System.nanoTime() - started) / 1e9

@@ -568,7 +568,7 @@ private fun BottomBar(job: JobState, preview: MainViewModel.Preview?, fieldsVali
                 else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val left = job.etaSec?.let { stringResource(R.string.time_left, formatDuration(it * 1_000_000)) }
-                    val label = job.label ?: stringResource(R.string.preparing)
+                    val label = job.label ?: stringResource(if (job.saving) R.string.saving else R.string.preparing)
                     val stalled = stringResource(R.string.stalled)
                     Text(
                         buildList {
@@ -621,7 +621,7 @@ private fun DoneCard(job: JobState.Done, onDismiss: () -> Unit) {
             )
             val uri = job.outputs.firstOrNull()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (uri != null) {
+                if (uri != null && !job.isSet) {
                     Button(onClick = { share(context, job.outputs, job.mime) }, shapes = ButtonDefaults.shapes()) {
                         Icon(Icons.Default.Share, null, Modifier.size(ButtonDefaults.IconSize))
                         Spacer(Modifier.size(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.share))
@@ -665,6 +665,8 @@ internal fun unterminatedText(e: dev.materialffmpeg.command.CommandLine.ParseExc
 private fun noteText(n: Note): String = when (n) {
     is Note.SubtitlesDropped -> stringResource(R.string.note_subtitles_dropped, n.container.label, n.codecs.joinToString())
     is Note.AudioDropped -> if (n.undecodable) stringResource(R.string.note_audio_undecodable, n.codecs.joinToString()) else stringResource(R.string.note_audio_single)
+    Note.OtherVideoDropped -> stringResource(R.string.note_video_single)
+    Note.CoverDropped -> stringResource(R.string.note_cover_dropped)
 }
 
 @Composable
@@ -724,7 +726,8 @@ private fun <T> FieldRow(
     suffix: String = "", placeholder: String = "", keyboard: KeyboardType = KeyboardType.Number, onChange: (T) -> Unit,
 ) {
     val suffixText: (@Composable () -> Unit)? = if (suffix.isEmpty()) null else { { Text(suffix, style = MaterialTheme.typography.bodySmall) } }
-    var editing by remember { mutableStateOf<String?>(null) }
+    val id = remember(label) { Any() } // the same row can turn into another field (CRF, quality)
+    var editing by remember(label) { mutableStateOf<String?>(null) }
     val text = editing ?: format(value)
     // Changed elsewhere (another encoder was picked) while the field still has the focus. The value follows the typing a
     // moment later, hence the delay
@@ -733,8 +736,8 @@ private fun <T> FieldRow(
         editing?.let { t -> parse(t).onSuccess { if (it != value) editing = null } }
     }
     val invalid = editing?.let { parse(it).isFailure } == true
-    LaunchedEffect(invalid) { vm.setFieldValid(label, !invalid) }
-    DisposableEffect(label) { onDispose { vm.setFieldValid(label, true) } }
+    LaunchedEffect(id, invalid) { vm.setFieldValid(id, !invalid) }
+    DisposableEffect(id) { onDispose { vm.setFieldValid(id, true) } }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         // Read as the name of the field below, so not on its own
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).clearAndSetSemantics {})

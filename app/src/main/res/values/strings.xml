@@ -122,10 +122,15 @@
     <string name="busy">Wait for the current job to finish</string>
     <string name="error_time_limit_saved">Android stopped the job: apps may work in the background for 6 hours a day at most. The part finished until then was saved</string>
     <string name="error_no_input">Choose a file for {in} first</string>
-    <string name="error_timeout">No answer. The file may be unavailable</string>
     <string name="error_unsupported_link">Only files can be opened</string>
     <string name="problem_invalid_field">Correct the marked field</string>
     <string name="note_subtitles_dropped">%1$s cannot hold these subtitles, they are left out: %2$s</string>
     <string name="note_audio_undecodable">Left out, FFmpeg cannot decode it: %1$s</string>
     <string name="note_audio_single">Only the first audio track is used</string>
+    <string name="error_engine_start">The engine did not start</string>
+    <string name="error_timeout">No answer from the engine</string>
+    <string name="error_timeout_file">No answer. The file may be unavailable</string>
+    <string name="saving">Saving…</string>
+    <string name="note_video_single">Only the first video track is used</string>
+    <string name="note_cover_dropped">The cover picture is left out</string>
 </resources>

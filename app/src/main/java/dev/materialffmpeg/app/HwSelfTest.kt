@@ -122,7 +122,7 @@ class HwSelfTest(
         // With progress: otherwise the statistics FFmpeg prints twice a second, also when it hangs, count as activity
         engine.execute(Tool.FFMPEG, args, stallTimeoutMs = STALL_MS, run = run).collect { e ->
             when (e) {
-                is EngineEvent.Stalled -> { stalled = true; run.cancel(graceful = false) }
+                is EngineEvent.Stalled -> { stalled = true; run.cancel(graceMs = 0) }
                 is EngineEvent.Finished -> finished = e
                 EngineEvent.Crashed -> crashed = true
                 else -> Unit
