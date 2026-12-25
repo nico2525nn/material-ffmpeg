@@ -40,8 +40,8 @@ android {
         applicationId = "dev.materialffmpeg"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The splits below do not limit the universal APK, so without this it also gets the 32-bit libraries of
         // AndroidX and installs on devices the engine does not support. With a single ABI there is no universal

@@ -10,19 +10,20 @@ How the app works today, and what was measured. Ideas and plans are not listed h
 │        │ MainViewModel (StateFlow, SavedStateHandle)                       │
 │  ┌─────▼───────────────────────────────────────────────────────────────┐   │
 │  │ MaterialFfmpegApp (composition root, outlives Activity recreation)  │   │
-│  │  ├ JobRunner         user jobs, one at a time; MediaStore output    │   │
-│  │  │  └ JobForegroundService  keeps this process alive during a job   │   │
+│  │  ├ JobQueue          user jobs, one at a time                       │   │
+│  │  │  ├ JobRun         one job; MediaStore output                     │   │
+│  │  │  └ JobForegroundService  keeps this process alive during jobs    │   │
 │  │  ├ EngineQueries     ffprobe, -encoders, -h encoder= (UI waits)     │   │
-│  │  ├ HwSelfTest        background HW checks; pauses for the two above │   │
+│  │  ├ HwSelfTest        background HW checks; pauses for jobs          │   │
 │  │  └ HwEncoderCatalog  MediaCodec claims + self-test results          │   │
 │  │ core/preset: CommandBuilder, Compatibility, FfmpegHelp, MediaInfo   │   │
 │  │ core/command: CommandLine, CommandTemplate                          │   │
 │  └──────────────────────────┬──────────────────────────────────────────┘   │
-│                  EngineClient (one tool at a time, one EngineRun each)     │
+│   EngineClient, two of them: jobs and queries (each one tool at a time)    │
 └─────────────────────────────┼──────────────────────────────────────────────┘
                               │ AIDL (Binder)
-┌─────────────────────────────▼────── :engine process ───────────────────────┐
-│ EngineService (bound; one job, then the process exits)                     │
+┌─────────────────────────────▼────── :engine and :query processes ──────────┐
+│ EngineService / QueryService (bound; one job, then the process exits)      │
 │   └ JNI bridge in libmffengine.so                                          │
 │        ├ JNI_OnLoad: av_jni_set_java_vm + av_jni_set_android_app_ctx       │
 │        ├ ffmpeg_main / ffprobe_main  ← fftools as functions                │
@@ -36,7 +37,7 @@ How the app works today, and what was measured. Ideas and plans are not listed h
 
 1. **FFmpeg is built from source** (Docker + NDK r30): versions, codecs, patches and 16 KB page alignment are under our control. See `ffmpeg-build/README.md`.
 2. **FFmpeg runs through JNI, not as an executable.** MediaCodec and the `content://` protocol of libavformat need a JVM.
-3. **It runs in its own process, one job per process.** fftools keeps global state and calls `exit()`. A crash does not take the UI down, and killing the process always ends a job.
+3. **It runs in its own process, one job per process.** fftools keeps global state and calls `exit()`. A crash does not take the UI down, and killing the process always ends a job. ffprobe and the encoder lists have a second process like it (`:query`), so the next file can be opened while a job runs.
 4. **Commands are argument lists**, never passed through a shell. What the GUI builds and what is typed end up in the same place.
 
 ### Modules
@@ -45,7 +46,7 @@ How the app works today, and what was measured. Ideas and plans are not listed h
 app/                    UI, view model, jobs, HW catalog and self-test, MediaStore output
 core/preset/            settings → arguments, what goes together, ffprobe JSON, -encoders / -h (pure Kotlin)
 core/command/           splitting and joining command lines, placeholders (pure Kotlin)
-core/engine/            EngineClient, EngineService (:engine), AIDL, progress and stall detection
+core/engine/            EngineClient, EngineService (:engine, :query), AIDL, progress and stall detection
 native/bridge/          JNI bridge; links everything into libmffengine.so
 native/prebuilt/<abi>/  static libraries made by ffmpeg-build (not committed)
 ffmpeg-build/           Docker image and build scripts for FFmpeg and its libraries
@@ -56,9 +57,12 @@ Objects are wired by hand in `MaterialFfmpegApp`. `minSdk` is 29, so `RELATIVE_P
 
 ## 2. Jobs
 
-- A job runs from preparing to saving the output inside `JobForegroundService` (`mediaProcessing` on Android 15+, `dataSync` below) with a wake lock. The service is in the **UI process**, because that process creates, publishes and deletes the outputs. The engine is bound by it and shares its priority.
-- When the UI process dies anyway (crash, force stop), the engine exits as well. At the next start, `JobRunner` deletes what was left behind and says that the job was interrupted.
-- Android 15+ allows 6 hours a day in the background. When that is used up, FFmpeg is stopped with SIGINT and gets 10 minutes to finish the file, which is then saved. Android may freeze the app before that.
+- `JobQueue` holds the waiting jobs, the running one and the results, in memory only. It works through the queue inside one `JobForegroundService` (`mediaProcessing` on Android 15+, `dataSync` below) with a wake lock. The service is in the **UI process**, because that process creates, publishes and deletes the outputs. The engine is bound by it and shares its priority. The service lasts for the whole queue because Android does not let an app start one from the background. It is taken when a job is added or the app is opened, not when the job begins.
+- The settings exist without a file. `MainViewModel` keeps them for the next one, made for an assumed 1080p video, and `CommandBuilder.adapt` turns them into those of the file: a copy the container cannot hold, a HW encoder without this size and an estimated bitrate are replaced. Changes made with a video open are taken over one by one (`CommandBuilder.keep`), so what `adapt` replaced comes back with the next file. The range and the extra options are not. Of several files, each is adapted on its own.
+- Several files chosen together get one set of settings, made for the first of them. The others are probed when their turn comes; a height or fps that is not below their own is dropped, the bitrate is capped at that of the source, and a job that cannot run says why.
+- The permission to read a chosen or shared file ends with the activity that received it. A job may start after that, so `ReadGrants` grants the permission to the app itself and revokes it when the job is removed from the list, or at the next start if the app died.
+- When the UI process dies anyway (crash, force stop), the engine exits as well. At the next start, `JobQueue` deletes what was left behind and says so. Waiting jobs are lost.
+- Android 15+ allows 6 hours a day in the background. When that is used up, FFmpeg is stopped with SIGINT and gets 10 minutes to finish the file, which is then saved. Android may freeze the app before that. Waiting jobs go on when the app is opened again.
 - **Builder screen**: the output is a MediaStore entry (`Movies/MaterialFFmpeg`, `Music/MaterialFFmpeg`) with `IS_PENDING=1`, which FFmpeg writes through `content://`. It is published on success and deleted otherwise.
 - **Command screen**: `{in}` is the URI of the chosen file, `{out.ext}` a file in the cache. The command is split into arguments before they are filled in. On success everything written there goes to `Download/MaterialFFmpeg`; sets of files (HLS, DASH) get a folder of their own and keep their names. When the command contains a local address, `ACCESS_LOCAL_NETWORK` is asked for before it runs (Android 17+).
 - **HW encoder hangs**: a job is ended when nothing advances for 15 s in the middle of an encode, 60 s before its first frame, or 120 s near its end. The second pass of `+faststart`, which rewrites the whole file without any progress, does not count. A retry with the SW encoder is offered, never done silently. Only a HW decoder is replaced automatically. With a SW encoder, which can take minutes for its first frames, the decoder is blamed only when the engine kept less than half a CPU core busy for 60 s (120 s near the end). An input that gives no data for that long, such as a file still being downloaded, looks the same and restarts the job with the SW decoder, which is not timed out.
@@ -78,7 +82,7 @@ interface IEngine {
 interface IJobCallback {
     void onLog(int stream, in String[] lines);
     void onProgress(long frame, double fps, long outTimeUs, long totalSize, double speed, boolean end);
-    void onStalled(long idleMs);
+    void onStalled(long idleMs, float load);
     void onFinished(int returnCode, boolean emptyOutput, String errors);
 }
 ```
@@ -94,13 +98,13 @@ interface IJobCallback {
 ## 4. Building commands
 
 - `Compatibility` is the only place that knows what each container holds and what each encoder accepts (copying, encoding, track counts, channels, bitrates, sample rates, subtitles). `CommandBuilder`, the defaults and the UI ask it.
-- `CompatibilityTest` puts every combination offered for a set of awkward inputs (odd sizes, 5.1(side), 8 kHz mono, picture subtitles, timecode tracks, untagged HDR, ...) through the ffmpeg of the build machine. `JobRunnerTest` runs all SW and HW encoders on a device.
+- `CompatibilityTest` puts every combination offered for a set of awkward inputs (odd sizes, 5.1(side), 8 kHz mono, picture subtitles, timecode tracks, untagged HDR, ...) through the ffmpeg of the build machine. `JobQueueTest` runs all SW and HW encoders on a device.
 - What cannot run is reported as a typed `Problem`, and tracks and covers that get lost as a `Note`. The app turns both into text.
 - Subtitles are kept where the container can hold them; text formats are converted.
 - The choices for "Other encoders…" and the option forms come from `ffmpeg -encoders` and `ffmpeg -h encoder=name`, cached until the app is updated.
 - **Color**: FFmpeg 9 takes the color tags from the frame and ignores `-color_primaries` / `-color_trc`, so they are set with `setparams`. HW encoders get all of them, because Qualcomm's write `ycgco` / `log316` when one is missing, and swscale fails with ENOSYS on files like that.
 - **HDR** is tone-mapped for 8-bit output and kept for 10-bit. `tonemap_lut` (patch 0006) does it with a 3D table, after scaling when the output is smaller. It computes the same as `zscale` + `tonemap=hable`, with the exact HLG system gamma of BT.2100 instead of the per-channel approximation zscale uses by default. Against that approximation, saturated HLG colors move by up to 12 (Y), 14 (Cb) and 20 (Cr) of 255. Against the exact chain, the PSNR over all luma values and most hues is at least 49 dB for HLG and 45 dB for PQ in each plane (`FeatureTest`). Sources in other color spaces still take the general filters.
-- **10-bit is SW only.** FFmpeg feeds MediaCodec encoders `yuv420p` or `nv12`. It accepts `p010le` and `-profile:v main10`, but converts the frames first; the result is 8-bit video labeled Main 10.
+- **10-bit from HW encoders needs `DIRECT`** (section 5). From memory, FFmpeg feeds MediaCodec encoders `yuv420p` or `nv12`. It accepts `p010le` and `-profile:v main10`, but converts the frames first; the result is 8-bit video labeled Main 10.
 
 ## 5. HW encoders
 
@@ -113,15 +117,17 @@ Always set: `-codec_name`, to pin the implementation. `-operating_rate 240` is o
 
 ### From the file to the encoder
 
-`CommandBuilder.Decoding` picks one of three ways:
+`CommandBuilder.Decoding` picks one of four ways:
 
 | | When | How |
 |---|---|---|
-| `DIRECT` | HW encoder; size, fps and pixels stay as they are; 8-bit limited range, MP4 / MOV, no options of the user | The HW decoder draws into the input surface of the encoder. Needs patches 0003 to 0005 and 0007 |
+| `DIRECT` | HW encoder; size and pixels stay as they are, and the fps are not raised; limited range, MP4 / MOV, no options of the user; 8-bit, or 10-bit HEVC to 10-bit HEVC | The HW decoder draws into the input surface of the encoder. Needs patches 0003 to 0005 and 0007 |
+| `GPU` | HW encoder; smaller size, HDR or 10-bit to 8-bit SDR, full range, or a size `DIRECT` cannot take; MP4 / MOV, no options of the user | The HW decoder draws into an image reader, and OpenGL ES from there into the input surface of the encoder. Needs patch 0008 as well |
 | `HARDWARE` | Other jobs with a HW encoder; SW encoders from 2560x1440 | HW decoder, frames copied through memory |
 | `SOFTWARE` | Everything else: no HW decoder for the profile and size, 10-bit, interlaced, 4:2:2, "Other encoders…" | FFmpeg's decoders |
 
-- **10-bit video is decoded in software.** Into memory, the decoder of the Snapdragon gives 8-bit frames, even for Main 10. Asked for P010, which it does not list, it returns data in another layout. The Helio has no 10-bit decoder.
+- **10-bit through `DIRECT`** keeps all 10 bits: on the Snapdragon the PSNR against the source is 47 to 48 dB, and the lowest two bits are in use. Color tags, mastering display metadata and MaxCLL of HDR10 arrive as well; MaxFALL comes out wrong (400 became 2304). The self-test compares the picture, because a codec may count every frame and still convert the colors: the Snapdragon draws VP9 Profile 2 as BT.709 (30 dB), so only HEVC is used.
+- **Other 10-bit video is decoded in software.** Into memory, the decoder of the Snapdragon gives 8-bit frames, even for Main 10. Asked for P010, which it does not list, it returns data in another layout. The Helio has no 10-bit decoder.
 - In memory, the frames get the color tags of the file back. Decoders report their own idea of them.
 - `HwDecoderCatalog` chooses like FFmpeg does, because FFmpeg cannot be told which decoder to use.
 - `DIRECT` is only used after the self-test has passed 30 of 30 frames through it, and only between Codec2 components. OMX renders frames later, so the end of the stream could overtake the last one.
@@ -129,10 +135,20 @@ Always set: `-codec_name`, to pin the implementation. `-operating_rate 240` is o
 - `DIRECT` needs a size the encoder lists, or 1080p, which the self-test covers.
 - With `DIRECT` the rotation stays a tag of the file instead of being applied to the pixels.
 - When a job with a HW decoder fails or hangs, it runs again with the SW one.
+- Lowering the fps works on a surface, as the `fps` filter only drops frames. Where it repeats one to fill a gap, the encoder leaves the copy out, because a buffer can be drawn only once.
+
+### The GPU
+
+`scale_mediacodec` (patch 0008) works out the size, the color matrices and the peak brightness. The drawing happens in the encoder, which alone knows the frames left after filtering and their timestamps.
+
+- The shader reads Y'CbCr as it is (`GL_EXT_YUV_target`) and converts it itself, because the conversions of the drivers vary. Tone mapping uses the formulas of `tonemap_lut`.
+- **The encoder turns the RGB of the GPU into Y'CbCr, and Qualcomm's always does it with the matrix of BT.601.** Neither the color standard of the format, the dataspace of the surface nor `vendor.qti-ext-enc-colorspace-conversion` changes that. Tagged as BT.709, pure red would have a Y of 80 instead of 62. So for such encoders the output is real BT.601 (`out=smpte170m`), and tagged so. The encoder of the Helio follows the format.
+- The self-test finds out which kind an encoder is: it compares the picture with the one of FFmpeg's CPU filters. Right colors give 50 dB or more, the wrong matrix 32.
+- Scaling averages every source pixel covered (bilinear taps, as many as the ratio). Against swscale's `area`, real video at 20 Mbps gets 44 to 46 dB on both devices.
 
 ## 6. Measurements
 
-### v0.2.2 and v0.3.0 (2026-12-25)
+### v0.2.2 to v0.4.0 (2026-12-25 and 26)
 
 fps, 8 Mbps HEVC from the HW encoder unless noted. Both devices run Android 13. The screen of the Xperia was off: it then parks its four fast cores, and apps cannot change that.
 
@@ -141,8 +157,12 @@ fps, 8 Mbps HEVC from the HW encoder unless noted. Both devices run Android 13. 
 | 1080p H.264 → HEVC, MP4 | 45 → **204** | 32 → **78** |
 | Same, MKV | 45 → 83 | 32 → 72 |
 | 4K HEVC → HEVC, MP4 | 8.6 → **77** | no 4K encoder |
+| 1080p HLG → 10-bit HEVC, MP4, 20 Mbps (v0.4.0) | **123** | no 10-bit encoder |
 | 4K HEVC → 1080p | 8.0 → 17.5 | 21.5 → 43 |
+| Same on the GPU (v0.4.0) | **109** (22 through memory) | 48 (35 through memory) |
+| 1080p H.264 → 720p on the GPU (v0.4.0) | **191** (62 through memory) | 123 (125 through memory) |
 | 1080p HLG → SDR | 6.9 → 15 | 12 → **40** |
+| Same on the GPU (v0.4.0) | **113** | no 10-bit decoder |
 | 1080p HLG → SDR, x264 veryfast | 4.0 → 5.3 | 9.5 → 17 |
 | 4K HEVC → 1080p, x264 veryfast | 3.8 → 5.8 | 11.5 → 17 |
 | 1080p H.264 → x264 veryfast | 7.0, unchanged | 22, unchanged |

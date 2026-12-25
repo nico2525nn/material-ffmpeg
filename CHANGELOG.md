@@ -2,6 +2,25 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-26
+
+### Added
+
+- **Job queue.** Open and set up the next file while a job runs, and add it to the queue. Waiting jobs can be removed, results stay until dismissed
+- Several files at once, from the file picker or "Share": all get the same settings, adapted to each, and become one job each. A height, fps or bitrate above that of a file is lowered to its own. In the command screen, a command with `{in}` runs once per file
+- **10-bit HW encoding** of 10-bit HEVC (including HLG and HDR10) to 10-bit HEVC, on devices whose encoder passes a test. MP4 and MOV only, without scaling or extra options. A Snapdragon 888 does 1080p at 123 fps with the screen off. HDR10 metadata is kept, except that MaxFALL comes out wrong there
+- **Settings before the file.** The settings are on the start screen, stay from one file to the next, and are adapted to each: a copy the container cannot hold becomes an encode, a HW encoder that cannot do the size a SW encoder, and an estimated bitrate follows the size. The range and the extra options are for one file only
+- **Hardware support** at the top right: what this device decodes and encodes in hardware. A lightning bolt marks the codecs it can encode. The settings show the planned way of the video, and each job the one FFmpeg really uses, such as `h264 HW → GPU → hevc HW`
+- The notification shows the file, its progress and the number of waiting jobs
+
+### Changed
+
+- A new file is encoded to H.264 unless set otherwise. It used to be copied
+- The screen is redone after the Material 3 Expressive guidelines: codecs, encoders and rate controls are chosen with one tap, quality with a slider, and Run stays in reach. On wide screens the settings are beside the file and the jobs
+- **Scaling and HDR to SDR on the GPU** with HW encoders into MP4 and MOV. From 4K to 1080p HEVC: 22 → 109 fps on a Snapdragon 888 with the screen off, 35 → 48 fps on a Helio G99. From 1080p to 720p: 62 → 191 fps on the Snapdragon; the Helio was at its limit of about 120 already. 1080p HLG to SDR: 15 → 113 fps on the Snapdragon
+- Lowering the fps no longer makes HW encoding copy the frames through memory
+- ffprobe and the encoder lists have an engine process of their own and no longer wait for a job
+
 ## [0.3.0] - 2026-12-25
 
 ### Changed
@@ -132,6 +151,7 @@ First release.
 - Long encodes may be stopped by the Android 15+ foreground service limit (6 hours per 24 hours)
 - 32-bit devices (`armeabi-v7a` / `x86`) are not supported
 
+[0.4.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.4.0
 [0.3.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.3.0
 [0.2.2]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.2
 [0.2.1]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.1
