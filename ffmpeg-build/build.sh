@@ -217,7 +217,9 @@ package() {
   log "  link: $(cat "$out/link-libs.txt")"
 }
 
-fetch_ffmpeg
+# The sources are shared, so builds of several ABIs at the same time take turns here
+mkdir -p "$CACHE/src"
+( flock 9; fetch_ffmpeg ) 9> "$CACHE/src/.lock"
 for abi in $ABIS; do
   build_abi "$abi"
 done

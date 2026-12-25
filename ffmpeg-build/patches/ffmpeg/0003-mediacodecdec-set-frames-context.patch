@@ -1,0 +1,66 @@
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -293,6 +293,39 @@
+     av_freep(&buffer);
+ }
+ 
++/* Filter graphs and encoders only take hardware frames that come with a frames
++ * context. There is one per size; the frames themselves belong to the codec. */
++static int mediacodec_set_frames_ctx(AVCodecContext *avctx, MediaCodecDecContext *s,
++                                     AVFrame *frame)
++{
++    AVHWFramesContext *frames;
++    int ret;
++
++    /* Without a device the surface came from hwaccel_context */
++    if (!avctx->hw_device_ctx)
++        return 0;
++
++    frames = avctx->hw_frames_ctx ? (AVHWFramesContext *)avctx->hw_frames_ctx->data : NULL;
++    if (!frames || frames->width != avctx->width || frames->height != avctx->height) {
++        AVBufferRef *ref = av_hwframe_ctx_alloc(avctx->hw_device_ctx);
++        if (!ref)
++            return AVERROR(ENOMEM);
++        frames = (AVHWFramesContext *)ref->data;
++        frames->format    = AV_PIX_FMT_MEDIACODEC;
++        frames->sw_format = avctx->sw_pix_fmt != AV_PIX_FMT_NONE ? avctx->sw_pix_fmt : AV_PIX_FMT_YUV420P;
++        frames->width     = avctx->width;
++        frames->height    = avctx->height;
++        ret = av_hwframe_ctx_init(ref);
++        if (ret < 0) {
++            av_buffer_unref(&ref);
++            return ret;
++        }
++        av_buffer_unref(&avctx->hw_frames_ctx);
++        avctx->hw_frames_ctx = ref;
++    }
++    return av_buffer_replace(&frame->hw_frames_ctx, avctx->hw_frames_ctx);
++}
++
+ static int mediacodec_wrap_hw_buffer(AVCodecContext *avctx,
+                                   MediaCodecDecContext *s,
+                                   ssize_t index,
+@@ -303,6 +336,12 @@
+     int status = 0;
+     AVMediaCodecBuffer *buffer = NULL;
+ 
++    /* Side data of the stream, such as the rotation. ff_get_buffer() does this for
++     * frames in memory */
++    ret = ff_decode_frame_props(avctx, frame);
++    if (ret < 0)
++        goto fail;
++
+     frame->buf[0] = NULL;
+     frame->width = avctx->width;
+     frame->height = avctx->height;
+@@ -322,6 +361,10 @@
+     frame->color_trc = avctx->color_trc;
+     frame->colorspace = avctx->colorspace;
+ 
++    ret = mediacodec_set_frames_ctx(avctx, s, frame);
++    if (ret < 0)
++        goto fail;
++
+     buffer = av_mallocz(sizeof(AVMediaCodecBuffer));
+     if (!buffer) {
+         ret = AVERROR(ENOMEM);

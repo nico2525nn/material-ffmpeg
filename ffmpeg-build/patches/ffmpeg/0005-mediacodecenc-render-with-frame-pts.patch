@@ -1,0 +1,16 @@
+--- a/libavcodec/mediacodecenc.c
++++ b/libavcodec/mediacodecenc.c
+@@ -816,8 +816,12 @@
+             return ff_AMediaCodec_signalEndOfInputStream(codec);
+         }
+ 
++        /* The surface hands the time of rendering to the encoder. It has to be the pts
++         * of the frame: the one the decoder knows misses what was changed since */
+         if (frame->data[3])
+-            av_mediacodec_release_buffer((AVMediaCodecBuffer *)frame->data[3], 1);
++            return av_mediacodec_render_buffer_at_time((AVMediaCodecBuffer *)frame->data[3],
++                                                       av_rescale_q(frame->pts, avctx->time_base,
++                                                                    (AVRational){ 1, 1000000000 }));
+         return 0;
+     }
+ 

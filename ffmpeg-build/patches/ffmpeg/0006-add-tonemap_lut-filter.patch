@@ -1,0 +1,380 @@
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -542,6 +542,7 @@
+ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o
+ OBJS-$(CONFIG_TMIX_FILTER)                   += vf_mix.o framesync.o
+ OBJS-$(CONFIG_TONEMAP_FILTER)                += vf_tonemap.o
++OBJS-$(CONFIG_TONEMAP_LUT_FILTER)            += vf_tonemap_lut.o colorspace.o
+ OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o \
+                                                 opencl/tonemap.o opencl/colorspace_common.o
+ OBJS-$(CONFIG_TONEMAP_VAAPI_FILTER)          += vf_tonemap_vaapi.o vaapi_vpp.o
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -511,6 +511,7 @@
+ extern const FFFilter ff_vf_tmidequalizer;
+ extern const FFFilter ff_vf_tmix;
+ extern const FFFilter ff_vf_tonemap;
++extern const FFFilter ff_vf_tonemap_lut;
+ extern const FFFilter ff_vf_tonemap_opencl;
+ extern const FFFilter ff_vf_tonemap_vaapi;
+ extern const FFFilter ff_vf_tpad;
+--- a/libavfilter/vf_tonemap_lut.c
++++ b/libavfilter/vf_tonemap_lut.c
+@@ -0,0 +1,357 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * PQ / HLG (BT.2020) to 8-bit BT.709 in one step, through a 3D LUT in Y'CbCr.
++ *
++ * Computes the same as
++ *   zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv
++ * including the display-referred transfer functions of zimg, but evaluates it only at the nodes of the table.
++ */
++
++#include <float.h>
++#include <math.h>
++
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++
++#include "avfilter.h"
++#include "colorspace.h"
++#include "filters.h"
++#include "formats.h"
++#include "video.h"
++
++/* Codes are 10 bits. The distance of the nodes is a power of two, so the node and the weight are just bits of the code */
++#define Y_BITS 4
++#define C_BITS 4
++#define Y_NODES ((1024 >> Y_BITS) + 1)
++#define C_NODES ((1024 >> C_BITS) + 1)
++/* The table holds 8-bit codes with this many fractional bits */
++#define FRAC_BITS 6
++
++typedef struct TonemapLutContext {
++    const AVClass *class;
++    double peak;
++
++    /* [cb][cr][y][Y', Cb, Cr, unused] */
++    int16_t (*lut)[4];
++    /* What the table was made for */
++    double lut_peak;
++    enum AVColorTransferCharacteristic lut_trc;
++    int lut_full;
++} TonemapLutContext;
++
++typedef struct ThreadData {
++    AVFrame *in, *out;
++} ThreadData;
++
++static float hable(float in)
++{
++    float a = 0.15f, b = 0.50f, c = 0.10f, d = 0.20f, e = 0.02f, f = 0.30f;
++    return (in * (in * a + b * c) + d * e) / (in * (in * a + b) + d * f) - e / f;
++}
++
++/* To linear light, 1.0 = 100 cd/m2 */
++static float pq_eotf(float x)
++{
++    float p, num, den;
++    if (x <= 0.0f)
++        return 0.0f;
++    p   = powf(x, 1.0f / 78.84375f);
++    num = FFMAX(p - 0.8359375f, 0.0f);
++    den = FFMAX(18.8515625f - 18.6875f * p, FLT_MIN);
++    return 100.0f * powf(num / den, 1.0f / 0.1593017578125f);
++}
++
++static float hlg_inverse_oetf(float x)
++{
++    x = FFMAX(x, 0.0f);
++    return x <= 0.5f ? x * x / 3.0f : (expf((x - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f;
++}
++
++static int16_t quantize(float code)
++{
++    return lrintf(av_clipf(code, 0.0f, 255.0f) * (1 << FRAC_BITS));
++}
++
++static void convert(int16_t dst[4], float y, float cb, float cr, int hlg, float hable_peak)
++{
++    static const float to709[3][3] = {
++        {  1.6604910f, -0.5876411f, -0.0728499f },
++        { -0.1245505f,  1.1328999f, -0.0083494f },
++        { -0.0181508f, -0.1005789f,  1.1187297f },
++    };
++    const float kr = 0.2627f, kb = 0.0593f, kg = 1.0f - kr - kb;
++    float in[3], rgb[3], sig, scale, luma;
++
++    in[0] = y + 2.0f * (1.0f - kr) * cr;
++    in[2] = y + 2.0f * (1.0f - kb) * cb;
++    in[1] = (y - kr * in[0] - kb * in[2]) / kg;
++
++    if (hlg) {
++        float ys;
++        for (int i = 0; i < 3; i++)
++            in[i] = hlg_inverse_oetf(in[i]);
++        ys = 10.0f * powf(FFMAX(kr * in[0] + kg * in[1] + kb * in[2], FLT_MIN), 0.2f);
++        for (int i = 0; i < 3; i++)
++            in[i] *= ys;
++    } else {
++        for (int i = 0; i < 3; i++)
++            in[i] = pq_eotf(in[i]);
++    }
++
++    for (int i = 0; i < 3; i++)
++        rgb[i] = to709[i][0] * in[0] + to709[i][1] * in[1] + to709[i][2] * in[2];
++
++    sig   = FFMAX(FFMAX3(rgb[0], rgb[1], rgb[2]), 1e-6f);
++    scale = hable(sig) / hable_peak / sig;
++    for (int i = 0; i < 3; i++)
++        rgb[i] = powf(FFMAX(rgb[i] * scale, 0.0f), 1.0f / 2.4f);
++
++    luma   = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
++    dst[0] = quantize(16.0f + 219.0f * luma);
++    dst[1] = quantize(128.0f + 224.0f * (rgb[2] - luma) / 1.8556f);
++    dst[2] = quantize(128.0f + 224.0f * (rgb[0] - luma) / 1.5748f);
++    dst[3] = 0;
++}
++
++static int build_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
++{
++    TonemapLutContext *s = ctx->priv;
++    const float hable_peak = hable(s->lut_peak);
++    const float y0 = s->lut_full ? 0.0f : 64.0f, ys = s->lut_full ? 1023.0f : 876.0f, cs = s->lut_full ? 1023.0f : 896.0f;
++
++    for (int cb = ff_slice_pos(C_NODES, jobnr, nb_jobs); cb < ff_slice_pos(C_NODES, jobnr + 1, nb_jobs); cb++)
++        for (int cr = 0; cr < C_NODES; cr++)
++            for (int y = 0; y < Y_NODES; y++)
++                convert(s->lut[(cb * C_NODES + cr) * Y_NODES + y],
++                        ((y << Y_BITS) - y0) / ys, ((cb << C_BITS) - 512) / cs, ((cr << C_BITS) - 512) / cs,
++                        s->lut_trc == AVCOL_TRC_ARIB_STD_B67, hable_peak);
++    return 0;
++}
++
++#define NODE(p, c) (w00 * p[0][c] + w01 * p[1][c] + w10 * p[2][c] + w11 * p[3][c])
++#define SHIFT (2 * C_BITS + Y_BITS + FRAC_BITS)
++
++/* A chroma sample and the four (at the edges two or one) luma samples around it */
++static int convert_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs)
++{
++    TonemapLutContext *s = ctx->priv;
++    ThreadData *td = arg;
++    const AVFrame *in = td->in;
++    AVFrame *out = td->out;
++    const int p010 = in->format == AV_PIX_FMT_P010;
++    const int shift = p010 ? 6 : 0, step = p010 ? 2 : 1;
++    const int cw = AV_CEIL_RSHIFT(in->width, 1), ch = AV_CEIL_RSHIFT(in->height, 1);
++
++    for (int cy = ff_slice_pos(ch, jobnr, nb_jobs); cy < ff_slice_pos(ch, jobnr + 1, nb_jobs); cy++) {
++        const int second = FFMIN(2 * cy + 1, in->height - 1);
++        const uint16_t *y0 = (const uint16_t *)(in->data[0] + 2 * cy * in->linesize[0]);
++        const uint16_t *y1 = (const uint16_t *)(in->data[0] + second * in->linesize[0]);
++        const uint16_t *cb = (const uint16_t *)(in->data[1] + cy * in->linesize[1]);
++        const uint16_t *cr = p010 ? cb + 1 : (const uint16_t *)(in->data[2] + cy * in->linesize[2]);
++        uint8_t *d0 = out->data[0] + 2 * cy * out->linesize[0];
++        uint8_t *d1 = out->data[0] + second * out->linesize[0];
++        uint8_t *du = out->data[1] + cy * out->linesize[1];
++        uint8_t *dv = out->data[2] + cy * out->linesize[2];
++
++        for (int x = 0; x < cw; x++) {
++            const int u = FFMIN(cb[x * step] >> shift, 1023), v = FFMIN(cr[x * step] >> shift, 1023);
++            const int fu = u & ((1 << C_BITS) - 1), fv = v & ((1 << C_BITS) - 1);
++            const int w11 = fu * fv, w10 = (fu << C_BITS) - w11, w01 = (fv << C_BITS) - w11;
++            const int w00 = (1 << 2 * C_BITS) - w11 - w10 - w01;
++            const int right = FFMIN(2 * x + 1, in->width - 1);
++            const int16_t (*base)[4] = (const int16_t (*)[4])s->lut + ((u >> C_BITS) * C_NODES + (v >> C_BITS)) * Y_NODES;
++            int l[4] = { y0[2 * x], y0[right], y1[2 * x], y1[right] }, sum = 0, f;
++            uint8_t *d[4] = { d0 + 2 * x, d0 + right, d1 + 2 * x, d1 + right };
++            const int16_t (*n)[4];
++
++            for (int i = 0; i < 4; i++) {
++                const int16_t *a[4], *b[4];
++                l[i] = FFMIN(l[i] >> shift, 1023);
++                sum += l[i];
++                n = base + (l[i] >> Y_BITS);
++                f = l[i] & ((1 << Y_BITS) - 1);
++                a[0] = n[0]; a[1] = n[Y_NODES]; a[2] = n[C_NODES * Y_NODES]; a[3] = n[(C_NODES + 1) * Y_NODES];
++                b[0] = n[1]; b[1] = n[Y_NODES + 1]; b[2] = n[C_NODES * Y_NODES + 1]; b[3] = n[(C_NODES + 1) * Y_NODES + 1];
++                *d[i] = (NODE(a, 0) * ((1 << Y_BITS) - f) + NODE(b, 0) * f + (1 << (SHIFT - 1))) >> SHIFT;
++            }
++            {
++                const int16_t *a[4], *b[4];
++                sum = (sum + 2) >> 2;
++                n = base + (sum >> Y_BITS);
++                f = sum & ((1 << Y_BITS) - 1);
++                a[0] = n[0]; a[1] = n[Y_NODES]; a[2] = n[C_NODES * Y_NODES]; a[3] = n[(C_NODES + 1) * Y_NODES];
++                b[0] = n[1]; b[1] = n[Y_NODES + 1]; b[2] = n[C_NODES * Y_NODES + 1]; b[3] = n[(C_NODES + 1) * Y_NODES + 1];
++                du[x] = (NODE(a, 1) * ((1 << Y_BITS) - f) + NODE(b, 1) * f + (1 << (SHIFT - 1))) >> SHIFT;
++                dv[x] = (NODE(a, 2) * ((1 << Y_BITS) - f) + NODE(b, 2) * f + (1 << (SHIFT - 1))) >> SHIFT;
++            }
++        }
++    }
++    return 0;
++}
++
++static const enum AVFrameSideDataType hdr_side_data[] = {
++    AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL,
++    AV_FRAME_DATA_DYNAMIC_HDR_PLUS, AV_FRAME_DATA_DYNAMIC_HDR_VIVID,
++    AV_FRAME_DATA_DOVI_RPU_BUFFER, AV_FRAME_DATA_DOVI_METADATA,
++    AV_FRAME_DATA_AMBIENT_VIEWING_ENVIRONMENT,
++};
++
++static int filter_frame(AVFilterLink *inlink, AVFrame *in)
++{
++    AVFilterContext *ctx = inlink->dst;
++    TonemapLutContext *s = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
++    const int full = in->color_range == AVCOL_RANGE_JPEG;
++    double peak = s->peak;
++    ThreadData td;
++    AVFrame *out;
++    int ret;
++
++    if ((in->color_trc != AVCOL_TRC_SMPTE2084 && in->color_trc != AVCOL_TRC_ARIB_STD_B67) ||
++        in->color_primaries != AVCOL_PRI_BT2020 || in->colorspace != AVCOL_SPC_BT2020_NCL) {
++        av_log(ctx, AV_LOG_ERROR, "Only PQ and HLG in BT.2020 (non-constant luminance) are supported, not %s / %s / %s\n",
++               av_color_transfer_name(in->color_trc), av_color_primaries_name(in->color_primaries),
++               av_color_space_name(in->colorspace));
++        av_frame_free(&in);
++        return AVERROR(EINVAL);
++    }
++
++    if (!peak) {
++        /* Not every decoder repeats the metadata on every frame */
++        if (s->lut_peak && !av_frame_get_side_data(in, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL) &&
++                           !av_frame_get_side_data(in, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)) {
++            peak = s->lut_peak;
++        } else {
++            /* Without metadata this gives 10000 cd/m2 for PQ, which gets far too dark, but 1000 for
++             * anything else, such as the linear light that vf_tonemap works on */
++            const enum AVColorTransferCharacteristic trc = in->color_trc;
++            in->color_trc = AVCOL_TRC_LINEAR;
++            peak = ff_determine_signal_peak(in);
++            in->color_trc = trc;
++        }
++    }
++    if (peak != s->lut_peak || in->color_trc != s->lut_trc || full != s->lut_full) {
++        s->lut_peak = peak;
++        s->lut_trc  = in->color_trc;
++        s->lut_full = full;
++        ff_filter_execute(ctx, build_slice, NULL, NULL, FFMIN(C_NODES, ff_filter_get_nb_threads(ctx)));
++        av_log(ctx, AV_LOG_VERBOSE, "%s, peak %g\n", av_color_transfer_name(in->color_trc), peak);
++    }
++
++    out = ff_get_video_buffer(outlink, outlink->w, outlink->h);
++    if (!out) {
++        av_frame_free(&in);
++        return AVERROR(ENOMEM);
++    }
++    ret = av_frame_copy_props(out, in);
++    if (ret < 0) {
++        av_frame_free(&in);
++        av_frame_free(&out);
++        return ret;
++    }
++    out->color_range     = AVCOL_RANGE_MPEG;
++    out->colorspace      = AVCOL_SPC_BT709;
++    out->color_primaries = AVCOL_PRI_BT709;
++    out->color_trc       = AVCOL_TRC_BT709;
++    for (int i = 0; i < FF_ARRAY_ELEMS(hdr_side_data); i++)
++        av_frame_remove_side_data(out, hdr_side_data[i]);
++
++    td.in  = in;
++    td.out = out;
++    ff_filter_execute(ctx, convert_slice, &td, NULL,
++                      FFMIN(AV_CEIL_RSHIFT(in->height, 1), ff_filter_get_nb_threads(ctx)));
++    av_frame_free(&in);
++    return ff_filter_frame(outlink, out);
++}
++
++static int config_output(AVFilterLink *outlink)
++{
++    AVFilterContext *ctx = outlink->src;
++    TonemapLutContext *s = ctx->priv;
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(hdr_side_data); i++)
++        av_frame_side_data_remove(&outlink->side_data, &outlink->nb_side_data, hdr_side_data[i]);
++    if (!s->lut)
++        s->lut = av_malloc_array(C_NODES * C_NODES * Y_NODES, sizeof(*s->lut));
++    return s->lut ? 0 : AVERROR(ENOMEM);
++}
++
++static int query_formats(const AVFilterContext *ctx, AVFilterFormatsConfig **cfg_in, AVFilterFormatsConfig **cfg_out)
++{
++    static const enum AVPixelFormat in_fmts[]  = { AV_PIX_FMT_YUV420P10, AV_PIX_FMT_P010, AV_PIX_FMT_NONE };
++    static const enum AVPixelFormat out_fmts[] = { AV_PIX_FMT_YUV420P, AV_PIX_FMT_NONE };
++    static const int out_spaces[] = { AVCOL_SPC_BT709, -1 };
++    static const int out_ranges[] = { AVCOL_RANGE_MPEG, -1 };
++    int ret;
++
++    if ((ret = ff_formats_ref(ff_make_pixel_format_list(in_fmts), &cfg_in[0]->formats)) < 0 ||
++        (ret = ff_formats_ref(ff_make_pixel_format_list(out_fmts), &cfg_out[0]->formats)) < 0 ||
++        (ret = ff_formats_ref(ff_all_color_spaces(), &cfg_in[0]->color_spaces)) < 0 ||
++        (ret = ff_formats_ref(ff_make_format_list(out_spaces), &cfg_out[0]->color_spaces)) < 0 ||
++        (ret = ff_formats_ref(ff_all_color_ranges(), &cfg_in[0]->color_ranges)) < 0 ||
++        (ret = ff_formats_ref(ff_make_format_list(out_ranges), &cfg_out[0]->color_ranges)) < 0)
++        return ret;
++    return 0;
++}
++
++static av_cold void uninit(AVFilterContext *ctx)
++{
++    TonemapLutContext *s = ctx->priv;
++    av_freep(&s->lut);
++}
++
++#define OFFSET(x) offsetof(TonemapLutContext, x)
++#define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_FILTERING_PARAM
++static const AVOption tonemap_lut_options[] = {
++    { "peak", "signal peak in units of 100 cd/m2 (0 = from the metadata)", OFFSET(peak), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, DBL_MAX, FLAGS },
++    { NULL }
++};
++
++AVFILTER_DEFINE_CLASS(tonemap_lut);
++
++static const AVFilterPad tonemap_lut_inputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .filter_frame = filter_frame,
++    },
++};
++
++static const AVFilterPad tonemap_lut_outputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .config_props = config_output,
++    },
++};
++
++const FFFilter ff_vf_tonemap_lut = {
++    .p.name        = "tonemap_lut",
++    .p.description = NULL_IF_CONFIG_SMALL("Fast tone mapping of PQ / HLG to 8-bit BT.709."),
++    .p.priv_class  = &tonemap_lut_class,
++    .p.flags       = AVFILTER_FLAG_SLICE_THREADS,
++    .priv_size     = sizeof(TonemapLutContext),
++    .uninit        = uninit,
++    FILTER_INPUTS(tonemap_lut_inputs),
++    FILTER_OUTPUTS(tonemap_lut_outputs),
++    FILTER_QUERY_FUNC2(query_formats),
++};

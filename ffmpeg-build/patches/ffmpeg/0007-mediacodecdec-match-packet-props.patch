@@ -1,0 +1,189 @@
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -295,6 +295,58 @@
+     av_freep(&buffer);
+ }
+ 
++/* ff_decode_frame_props() copies the properties of the packet sent last, but the
++ * decoder is several packets ahead of its output. With an edit list, that would
++ * discard frames that are to be shown and show others that are not.
++ *
++ * If the packet had no pts, the frame gets none either. FFmpeg then goes by the
++ * dts, of which every frame gets the next one, as they come in display order.
++ * Where only some packets lack a pts, it fills the gaps better without. */
++static void mediacodec_set_packet_props(MediaCodecDecContext *s, int64_t pts_us, AVFrame *frame)
++{
++    MediaCodecPacketProps *best = NULL;
++    unsigned best_nb = 0;
++    const int delay = av_clip(s->avctx->has_b_frames, 0, 16);
++    /* Some codecs return the timestamp a little off, so take the nearest one.
++     * The limit is half a frame at 960 fps. */
++    int64_t best_diff = 520;
++
++    /* From the oldest on: an edit list can give the same timestamp to two packets */
++    for (unsigned i = MEDIACODEC_PACKET_PROPS; i > 0; i--) {
++        const unsigned nb = s->next_packet_props - i;
++        MediaCodecPacketProps *p = &s->packet_props[nb % MEDIACODEC_PACKET_PROPS];
++        const int64_t diff = FFABS(p->pts_us - pts_us);
++        if (p->used && diff < best_diff) {
++            best      = p;
++            best_diff = diff;
++            best_nb   = nb;
++        }
++    }
++
++    frame->flags   &= ~AV_FRAME_FLAG_DISCARD;
++    frame->duration = 0;
++    if (!best) {
++        av_log(s->avctx, AV_LOG_DEBUG, "No packet known for the frame at %" PRId64 " us\n", pts_us);
++        /* It may be a made-up time, which must not get out */
++        if (s->sent_no_pts)
++            frame->pts = AV_NOPTS_VALUE;
++        return;
++    }
++    if (best->flags & AV_PKT_FLAG_DISCARD)
++        frame->flags |= AV_FRAME_FLAG_DISCARD;
++    frame->duration = best->duration;
++    /* A frame can only be this far ahead of its packet. More means that frames got lost */
++    if ((int)(best_nb - s->next_dts) > delay)
++        s->next_dts = best_nb - delay;
++    if (best->no_pts) {
++        frame->pts = AV_NOPTS_VALUE;
++        if (!s->sent_pts && (int)(s->next_packet_props - s->next_dts) > 0)
++            frame->pkt_dts = s->packet_props[s->next_dts % MEDIACODEC_PACKET_PROPS].dts;
++    }
++    s->next_dts++;
++    best->used = false;
++}
++
+ /* Filter graphs and encoders only take hardware frames that come with a frames
+  * context. There is one per size; the frames themselves belong to the codec. */
+ static int mediacodec_set_frames_ctx(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -358,6 +410,7 @@
+         frame->pts = info->presentationTimeUs;
+     }
+     frame->pkt_dts = AV_NOPTS_VALUE;
++    mediacodec_set_packet_props(s, info->presentationTimeUs, frame);
+     frame->color_range = avctx->color_range;
+     frame->color_primaries = avctx->color_primaries;
+     frame->color_trc = avctx->color_trc;
+@@ -521,6 +574,7 @@
+         frame->pts = info->presentationTimeUs;
+     }
+     frame->pkt_dts = AV_NOPTS_VALUE;
++    mediacodec_set_packet_props(s, info->presentationTimeUs, frame);
+ 
+     av_log(avctx, AV_LOG_TRACE,
+             "Frame: width=%d stride=%d height=%d slice-height=%d "
+@@ -785,6 +839,8 @@
+     atomic_fetch_add(&s->serial, 1);
+     atomic_init(&s->hw_buffer_count, 0);
+     s->current_input_buffer = -1;
++    memset(s->packet_props, 0, sizeof(s->packet_props));
++    s->next_dts = s->next_packet_props;
+ 
+     status = ff_AMediaCodec_flush(codec);
+     if (status < 0) {
+@@ -961,6 +1017,8 @@
+     int status;
+     int64_t input_dequeue_timeout_us = wait ? INPUT_DEQUEUE_TIMEOUT_US : 0;
+     int64_t pts;
++    bool no_pts = false, continued;
++    const MediaCodecPacketProps *last;
+ 
+     if (s->flushing) {
+         av_log(avctx, AV_LOG_ERROR, "Decoder is flushing and cannot accept new buffer "
+@@ -998,12 +1056,24 @@
+             return AVERROR_EXTERNAL;
+         }
+ 
++        /* A packet that did not fit into the input buffers comes back with the rest */
++        last = &s->packet_props[(s->next_packet_props - 1) % MEDIACODEC_PACKET_PROPS];
++        continued = offset > 0 ||
++                    (last->used && pkt->dts != AV_NOPTS_VALUE && last->dts == pkt->dts && last->pkt_pts == pkt->pts);
++
+         pts = pkt->pts;
+-        if (pts == AV_NOPTS_VALUE) {
++        if (pts == AV_NOPTS_VALUE && avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
++            /* AVI and raw streams. Any time will do that finds the packet again;
++             * all parts of a packet get the same */
++            pts = MEDIACODEC_NO_PTS_BASE + (s->next_packet_props - continued) * INT64_C(10000);
++            no_pts = s->sent_no_pts = true;
++        } else if (pts == AV_NOPTS_VALUE) {
+             av_log(avctx, AV_LOG_WARNING, "Input packet is missing PTS\n");
+             pts = 0;
+         }
+-        if (pts && avctx->pkt_timebase.num && avctx->pkt_timebase.den) {
++        if (!no_pts && !need_draining)
++            s->sent_pts = true;
++        if (pts && !no_pts && avctx->pkt_timebase.num && avctx->pkt_timebase.den) {
+             pts = av_rescale_q(pts, avctx->pkt_timebase, AV_TIME_BASE_Q);
+         }
+ 
+@@ -1025,6 +1095,13 @@
+             return 0;
+         }
+ 
++        if (!continued && avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
++            s->packet_props[s->next_packet_props++ % MEDIACODEC_PACKET_PROPS] = (MediaCodecPacketProps) {
++                .used = true, .no_pts = no_pts, .pts_us = pts, .pkt_pts = pkt->pts, .dts = pkt->dts,
++                .duration = pkt->duration, .flags = pkt->flags,
++            };
++        }
++
+         size = FFMIN(pkt->size - offset, size);
+         memcpy(data, pkt->data + offset, size);
+         offset += size;
+@@ -1064,10 +1141,10 @@
+         /* If the codec is flushing or need to be flushed, block for a fair
+          * amount of time to ensure we got a frame */
+         output_dequeue_timeout_us = OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US;
+-    } else if (s->output_buffer_count == 0 || !wait) {
+-        /* If the codec hasn't produced any frames, do not block so we
+-         * can push data to it as fast as possible, and get the first
+-         * frame */
++    } else if (!wait) {
++        /* The codec may take more input, so do not block. With wait, it takes
++         * none: not blocking before the first frame would keep a core busy
++         * for as long as the codec needs, or forever if it hangs */
+         output_dequeue_timeout_us = 0;
+     }
+ 
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -34,6 +34,23 @@
+ #include "avcodec.h"
+ #include "mediacodec_wrapper.h"
+ 
++/* What a frame inherits from its packet, found again by the timestamp */
++typedef struct MediaCodecPacketProps {
++    bool used;
++    bool no_pts;
++    int64_t pts_us;           ///< as given to the codec
++    int64_t pkt_pts, dts;     ///< of the packet
++    int64_t duration;
++    int flags;
++} MediaCodecPacketProps;
++
++/* More than any decoder holds back */
++#define MEDIACODEC_PACKET_PROPS 256
++
++/* Where the times made up for packets without a pts start: 19 hours, in us. Away from
++ * most real ones, but a codec may count in 33 bits at 90 kHz, which end at 26 hours */
++#define MEDIACODEC_NO_PTS_BASE (INT64_C(1) << 36)
++
+ typedef struct MediaCodecDecContext {
+ 
+     AVCodecContext *avctx;
+@@ -76,6 +93,11 @@
+     atomic_int serial;
+ 
+     bool use_ndk_codec;
++
++    MediaCodecPacketProps packet_props[MEDIACODEC_PACKET_PROPS];
++    unsigned next_packet_props;
++    unsigned next_dts;
++    bool sent_pts, sent_no_pts;
+ } MediaCodecDecContext;
+ 
+ int ff_mediacodec_dec_init(AVCodecContext *avctx,

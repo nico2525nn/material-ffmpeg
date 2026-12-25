@@ -1,0 +1,60 @@
+--- a/libavcodec/mediacodec.c
++++ b/libavcodec/mediacodec.c
+@@ -91,11 +91,14 @@
+     int released = atomic_fetch_add(&buffer->released, 1);
+ 
+     if (!released && (ctx->delay_flush || buffer->serial == atomic_load(&ctx->serial))) {
+-        atomic_fetch_sub(&ctx->hw_buffer_count, 1);
+-        av_log(ctx->avctx, AV_LOG_DEBUG,
+-               "Releasing output buffer %zd (%p) ts=%"PRId64" with render=%d [%d pending]\n",
+-               buffer->index, buffer, buffer->pts, render, atomic_load(&ctx->hw_buffer_count));
+-        return ff_AMediaCodec_releaseOutputBuffer(ctx->codec, buffer->index, render);
++        /* The decoder may be closed by now, so ctx->avctx can be gone. It stops the
++         * codec once nothing is pending, so count the buffer until it is rendered. */
++        int ret = ff_AMediaCodec_releaseOutputBuffer(ctx->codec, buffer->index, render);
++        int pending = atomic_fetch_sub(&ctx->hw_buffer_count, 1) - 1;
++        av_log(NULL, AV_LOG_DEBUG,
++               "Released output buffer %zd (%p) ts=%"PRId64" with render=%d [%d pending]\n",
++               buffer->index, buffer, buffer->pts, render, pending);
++        return ret;
+     } else if (render) {
+         return AVERROR(ENOENT);
+     }
+@@ -109,11 +112,12 @@
+     int released = atomic_fetch_add(&buffer->released, 1);
+ 
+     if (!released && (ctx->delay_flush || buffer->serial == atomic_load(&ctx->serial))) {
+-        atomic_fetch_sub(&ctx->hw_buffer_count, 1);
+-        av_log(ctx->avctx, AV_LOG_DEBUG,
+-               "Rendering output buffer %zd (%p) ts=%"PRId64" with time=%"PRId64" [%d pending]\n",
+-               buffer->index, buffer, buffer->pts, time, atomic_load(&ctx->hw_buffer_count));
+-        return ff_AMediaCodec_releaseOutputBufferAtTime(ctx->codec, buffer->index, time);
++        int ret = ff_AMediaCodec_releaseOutputBufferAtTime(ctx->codec, buffer->index, time);
++        int pending = atomic_fetch_sub(&ctx->hw_buffer_count, 1) - 1;
++        av_log(NULL, AV_LOG_DEBUG,
++               "Rendered output buffer %zd (%p) ts=%"PRId64" with time=%"PRId64" [%d pending]\n",
++               buffer->index, buffer, buffer->pts, time, pending);
++        return ret;
+     }
+ 
+     return AVERROR(ENOENT);
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -282,11 +282,13 @@
+     int released = atomic_load(&buffer->released);
+ 
+     if (!released && (ctx->delay_flush || buffer->serial == atomic_load(&ctx->serial))) {
+-        atomic_fetch_sub(&ctx->hw_buffer_count, 1);
+-        av_log(ctx->avctx, AV_LOG_DEBUG,
+-               "Releasing output buffer %zd (%p) ts=%"PRId64" on free() [%d pending]\n",
+-               buffer->index, buffer, buffer->pts, atomic_load(&ctx->hw_buffer_count));
++        int pending;
+         ff_AMediaCodec_releaseOutputBuffer(ctx->codec, buffer->index, 0);
++        pending = atomic_fetch_sub(&ctx->hw_buffer_count, 1) - 1;
++        /* The decoder may be closed by now, so ctx->avctx can be gone */
++        av_log(NULL, AV_LOG_DEBUG,
++               "Released output buffer %zd (%p) ts=%"PRId64" on free() [%d pending]\n",
++               buffer->index, buffer, buffer->pts, pending);
+     }
+ 
+     ff_mediacodec_dec_unref(ctx);
