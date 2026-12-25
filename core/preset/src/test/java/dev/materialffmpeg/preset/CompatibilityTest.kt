@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  */
 class CompatibilityTest {
 
-    private val builder = CommandBuilder { _, _, _, _ -> null }
+    private val builder = CommandBuilder(hw = { _, _, _, _ -> null })
 
     @Test
     fun defaultsRunInEveryContainer() = check(
@@ -183,7 +183,9 @@ class CompatibilityTest {
         lateinit var inputs: Map<String, MediaInfo>
 
         fun exec(cmd: List<String>): Pair<Int, String> {
-            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            // The filter exists only in the FFmpeg of the app (patch 0006). This is what it stands for
+            val p = ProcessBuilder(cmd.map { it.replace("tonemap_lut", "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv") })
+                .redirectErrorStream(true).start()
             p.outputStream.close()
             val text = p.inputStream.bufferedReader().readText()
             check(p.waitFor(60, TimeUnit.SECONDS)) { "timeout: $cmd" }

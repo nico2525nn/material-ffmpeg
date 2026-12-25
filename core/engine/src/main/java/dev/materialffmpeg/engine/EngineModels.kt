@@ -31,8 +31,12 @@ sealed interface EngineEvent {
     data class Log(val stream: LogStream, val line: String) : EngineEvent
     data class ProgressUpdate(val progress: Progress) : EngineEvent
 
-    /** No progress for idleMs milliseconds (possibly hung). Repeats while stuck */
-    data class Stalled(val idleMs: Long) : EngineEvent
+    /**
+     * No progress for idleMs milliseconds (possibly hung). Repeats while stuck.
+     * load = CPU cores kept busy since then, or since the previous event: near 0 when waiting for something, about 1 or
+     * more when it is just slow.
+     */
+    data class Stalled(val idleMs: Long, val load: Float) : EngineEvent
 
     /**
      * The tool exited. returnCode 0 = success, 255 = cancelled (SIGINT).

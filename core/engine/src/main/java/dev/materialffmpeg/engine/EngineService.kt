@@ -8,6 +8,9 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.IOException
 import java.io.InputStream
@@ -73,7 +76,7 @@ class EngineService : Service() {
     }
 
     private fun runJob(tool: Int, args: Array<String>, withProgress: Boolean, stallTimeoutMs: Long, cb: IJobCallback) {
-        val watchdog = StallWatchdog(stallTimeoutMs) { idle -> safe { cb.onStalled(idle) } }
+        val watchdog = StallWatchdog(stallTimeoutMs) { idle, load -> safe { cb.onStalled(idle, load) } }
         var emptyOutput = false
 
         val out = ParcelFileDescriptor.createPipe()
@@ -103,7 +106,9 @@ class EngineService : Service() {
         if (tool == Tool.FFMPEG.id) {
             argv += "-nostdin"
             if (withProgress) {
-                val pipe = ParcelFileDescriptor.createPipe()
+                // Not a pipe: FFmpeg duplicates the descriptor and leaves it open when it exits early (-version, a wrong
+                // option), so the reader would wait for an end that never comes. A socket can be shut down for all copies
+                val pipe = ParcelFileDescriptor.createSocketPair()
                 progressWrite = pipe[1]
                 argv += listOf("-progress", "pipe:${pipe[1].fd}", "-nostats")
                 val parser = ProgressParser { p ->
@@ -134,9 +139,15 @@ class EngineService : Service() {
             }
         }
 
-        // The pipe: protocol dups the fd, so close the original here
         FfmpegNative.nativeCloseStdio()
-        progressWrite?.close()
+        progressWrite?.let {
+            try {
+                Os.shutdown(it.fileDescriptor, OsConstants.SHUT_WR)
+            } catch (e: ErrnoException) {
+                Log.w(TAG, "shutting down the progress socket failed", e)
+            }
+            it.close()
+        }
         readers.forEach { it.join(READER_JOIN_MS) }
         watchdog.stop()
 

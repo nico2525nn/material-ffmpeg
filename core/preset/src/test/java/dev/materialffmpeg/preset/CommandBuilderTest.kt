@@ -21,12 +21,12 @@ class CommandBuilderTest {
             "format":{"format_name":"$format","duration":"60.5","size":"80000000","bit_rate":"10500000"}}""")
     }
 
-    private val qti = CommandBuilder { codec, _, _, mode ->
+    private val qti = CommandBuilder(hw = { codec, _, _, mode ->
         when {
             codec != VideoCodec.HEVC || mode == RateMode.CQ -> null
-            else -> HwEncoder("c2.qti.hevc.encoder", codec, setOf(RateMode.VBR, RateMode.CBR), 100_000, true)
+            else -> HwEncoder("c2.qti.hevc.encoder", codec, setOf(RateMode.VBR, RateMode.CBR), 100_000, true, operatingRate = 240)
         }
-    }
+    })
     private fun build(s: OutputSettings, info: MediaInfo = probe()) = qti.build(s, info, "IN", "OUT")
 
     @Test fun defaultsAreRemux() {
@@ -79,7 +79,73 @@ class CommandBuilderTest {
         val info = probe(space = "bt2020nc", trc = "smpte2084")
         val e = CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!)
         val args = build(OutputSettings(Container.MP4, e, AudioSettings.Copy), info).args
-        assertTrue(args[args.indexOf("-vf") + 1].contains("tonemap=hable"))
+        assertEquals("setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084,tonemap_lut,format=yuv420p", args[args.indexOf("-vf") + 1])
+        // Fewer pixels to tone-map
+        val small = build(OutputSettings(Container.MP4, e.copy(height = 720), AudioSettings.Copy), info).args
+        assertTrue(small[small.indexOf("-vf") + 1].startsWith("scale=-2:720:flags=bicubic,setparams="))
+        // HDR in the color space of HD: only the general filters know what to do
+        val odd = info.copy(video = info.video.copy(colorSpace = "bt709"))
+        assertTrue(build(OutputSettings(Container.MP4, e, AudioSettings.Copy), odd).args.any { "tonemap=hable" in it })
+    }
+
+    private val direct = CommandBuilder(
+        { codec, _, _, _ -> HwEncoder("c2.x.encoder", codec, setOf(RateMode.VBR), null, true, direct = true) },
+        { HwDecoder("c2.x.decoder", direct = true) },
+    )
+
+    @Test fun framesGoStraightToTheHardwareEncoder() {
+        val info = probe()
+        val e = CommandBuilder.defaultEncode(VideoEncoder.HEVC_MEDIACODEC, info.video!!)
+        val s = OutputSettings(Container.MP4, e, AudioSettings.Copy)
+        val r = direct.build(s, info, "IN", "OUT")
+        assertEquals(CommandBuilder.Decoding.DIRECT, r.decoding)
+        assertTrue(r.args.indexOf("-hwaccel_output_format") < r.args.indexOf("-i"))
+        assertEquals("setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709", r.args[r.args.indexOf("-vf") + 1])
+        assertEquals("1", r.args[r.args.lastIndexOf("-ndk_codec") + 1])
+        assertFalse("-operating_rate" in r.args)
+
+        fun decoding(s: OutputSettings, info: MediaInfo = probe(), extra: List<String> = emptyList()) = direct.build(s, info, "IN", "OUT", extra).decoding
+        fun video(change: VideoStream.() -> VideoStream) = info.copy(video = info.video.change())
+        // Whatever needs the pixels in memory
+        assertEquals(CommandBuilder.Decoding.HARDWARE, decoding(s.copy(video = e.copy(height = 720))))
+        assertEquals(CommandBuilder.Decoding.HARDWARE, decoding(s.copy(video = e.copy(fps = 15.0))))
+        assertEquals(CommandBuilder.Decoding.HARDWARE, decoding(s.copy(container = Container.MKV)))
+        assertEquals(CommandBuilder.Decoding.HARDWARE, decoding(s, extra = listOf("-vf", "hflip")))
+        assertEquals(CommandBuilder.Decoding.HARDWARE, decoding(s, video { copy(colorRange = "pc", pixFmt = "yuvj420p") }))
+        assertEquals(CommandBuilder.Decoding.HARDWARE, decoding(s, video { copy(width = 1278, height = 718) }))
+        // Turned video keeps its tag, and the same height is no scaling
+        assertEquals(CommandBuilder.Decoding.DIRECT, decoding(s.copy(video = e.copy(height = 1920)), video { copy(rotation = 90) }))
+        // What HW decoders get wrong. 10-bit video would lose 2 bits
+        assertEquals(CommandBuilder.Decoding.SOFTWARE, decoding(s, video { copy(pixFmt = "yuv420p10le") }))
+        assertEquals(CommandBuilder.Decoding.SOFTWARE, decoding(s, video { copy(interlaced = true) }))
+        assertEquals(CommandBuilder.Decoding.SOFTWARE, decoding(s, video { copy(pixFmt = "yuv422p") }))
+        assertEquals(CommandBuilder.Decoding.SOFTWARE, direct.build(s, info, "IN", "OUT", hardwareDecoding = false).decoding)
+    }
+
+    @Test fun softwareEncodersGetHardwareDecodingForLargeVideo() {
+        val info = probe()
+        val s = OutputSettings(Container.MP4, CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!), AudioSettings.Copy)
+        assertEquals(CommandBuilder.Decoding.SOFTWARE, direct.build(s, info, "", "").decoding)
+        val large = info.video.copy(width = 3840, height = 2160)
+        val r = direct.build(s, info.copy(video = large), "", "")
+        assertEquals(CommandBuilder.Decoding.HARDWARE, r.decoding)
+        assertFalse("-hwaccel_output_format" in r.args)
+        assertEquals(CommandBuilder.Decoding.SOFTWARE, direct.build(s, info.copy(video = large.copy(pixFmt = "yuv420p10le")), "", "").decoding)
+    }
+
+    /** The codec may report other color tags than the file */
+    @Test fun hardwareDecodedFramesGetTheTagsOfTheFile() {
+        val info = probe()
+        fun filters(e: VideoEncoder, change: VideoStream.() -> VideoStream): String {
+            val i = info.copy(video = info.video!!.copy(width = 3840, height = 2160).change())
+            val s = OutputSettings(Container.MKV, CommandBuilder.defaultEncode(e, i.video!!), AudioSettings.Copy)
+            return direct.build(s, i, "", "").args.let { it[it.indexOf("-vf") + 1] }
+        }
+        val untagged: VideoStream.() -> VideoStream = { copy(colorSpace = null, colorPrimaries = null, colorTransfer = null, colorRange = null) }
+        assertEquals("setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown:range=tv,format=yuv420p", filters(VideoEncoder.LIBX264, untagged))
+        val full = filters(VideoEncoder.HEVC_MEDIACODEC) { copy(colorSpace = "smpte170m", pixFmt = "yuvj420p", colorRange = "pc") }
+        assertTrue(full, full.startsWith("setparams=colorspace=smpte170m:color_primaries=bt709:color_trc=bt709:range=pc,"))
+        assertTrue(filters(VideoEncoder.LIBX264) { copy(colorSpace = "ycgco") }.startsWith("setparams=colorspace=bt709:"))
     }
 
     @Test fun invalidColorTagsAreFixed() {

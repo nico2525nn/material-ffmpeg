@@ -31,6 +31,7 @@ data class MediaInfo(
         val PROBE_ARGS = listOf("-v", "error", "-of", "json", "-show_format", "-show_streams")
 
         private val json = Json { ignoreUnknownKeys = true }
+        private val INTERLACED = setOf("tt", "bb", "tb", "bt")
 
         fun parse(ffprobeJson: String): MediaInfo {
             val root = json.parseToJsonElement(ffprobeJson).jsonObject
@@ -52,6 +53,7 @@ data class MediaInfo(
                         colorTransfer = s.str("color_transfer"),
                         colorRange = s.str("color_range"),
                         rotation = s.rotation(),
+                        interlaced = s.str("field_order") in INTERLACED,
                     )
                 }
             val audio = streams.filter { it.str("codec_type") == "audio" }.map { s ->
@@ -115,6 +117,7 @@ data class VideoStream(
     val colorTransfer: String?,
     val colorRange: String?,
     val rotation: Int,
+    val interlaced: Boolean = false,
 ) {
     /** Displayed size, taking rotation into account */
     val displayWidth get() = if (rotation % 180 != 0) height else width

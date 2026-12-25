@@ -160,9 +160,21 @@ data class HwEncoder(
     val maxBitrateKbps: Int?,
     /** Self-test: null = not tested yet, true = passed (failed ones are never returned by find) */
     val verified: Boolean?,
+    /** Value for -operating_rate; null = better left out */
+    val operatingRate: Int? = null,
+    /** The self-test has passed frames straight from a decoder to this encoder */
+    val direct: Boolean = false,
 )
 
 /** Returns a matching HW encoder, or null (implemented in the app from MediaCodecList) */
 fun interface HardwareEncoders {
     fun find(codec: VideoCodec, width: Int, height: Int, mode: RateMode?): HwEncoder?
+}
+
+/** [direct]: its frames can go to an encoder without passing through memory */
+data class HwDecoder(val name: String, val direct: Boolean)
+
+/** Returns the HW decoder FFmpeg would use for a stream, or null (implemented in the app from MediaCodecList) */
+fun interface HardwareDecoders {
+    fun find(v: VideoStream): HwDecoder?
 }

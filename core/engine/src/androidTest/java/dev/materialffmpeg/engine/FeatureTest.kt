@@ -45,6 +45,20 @@ class FeatureTest {
         assertTrue(out.length() > 1000)
     }
 
+    /** The table filter against the exact calculation it stands for */
+    @Test
+    fun tonemapLutMatchesTheExactChain() = runBlocking {
+        for (transfer in listOf("arib-std-b67", "smpte2084")) {
+            // Every luma value and most hues. The gradients source would give other colors each time
+            val hdr = "format=yuv420p10le,geq=lum='64+876*X/W':cb='512+140*sin(Y/20)':cr='512+140*cos(Y/28)',setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=$transfer"
+            val exact = "zscale=t=linear:npl=100:agamma=0,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+            val r = run("ffmpeg -f lavfi -i nullsrc=s=640x360:r=5:d=0.4 -lavfi \"[0:v]$hdr,split[a][b];[a]tonemap_lut[x];[b]$exact[y];[x][y]psnr\" -f null -")
+            assertEquals(r.log, 0, r.returnCode)
+            val (y, u, v) = Regex("PSNR y:([\\d.]+|inf) u:([\\d.]+|inf) v:([\\d.]+|inf)").findAll(r.log).last().destructured
+            assertTrue("$transfer: $y $u $v", listOf(y, u, v).all { it == "inf" || it.toDouble() >= 45 })
+        }
+    }
+
     /** Burning in subtitles with libass */
     @Test
     fun burnInSubtitles() = runBlocking {

@@ -114,6 +114,7 @@
     <string name="job_channel">処理中のジョブ</string>
     <string name="job_running">FFmpeg を実行中</string>
     <string name="error_time_limit">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)</string>
+    <string name="log_software_decoding">ハードウェアデコードに失敗したため、ソフトウェアデコードでやり直します</string>
     <string name="error_interrupted">アプリが終了したため、前回のジョブは中断されました。途中までの出力は削除しました</string>
     <string name="busy">実行中のジョブが終わるまでお待ちください</string>
     <string name="error_time_limit_saved">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。そこまでの分は保存しました</string>

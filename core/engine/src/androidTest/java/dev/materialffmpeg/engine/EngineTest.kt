@@ -1,5 +1,7 @@
 package dev.materialffmpeg.engine
 
+import android.media.MediaCodecList
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -9,6 +11,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -22,6 +25,16 @@ class EngineTest {
         val r = run("ffmpeg -hide_banner -version")
         assertEquals(0, r.returnCode)
         assertTrue(r.log, r.log.contains("ffmpeg version 9."))
+    }
+
+    /** FFmpeg leaves the progress output open when it exits this early. Waiting for its end took 2 s */
+    @Test
+    fun earlyExitIsReportedAtOnce() = runBlocking {
+        run("ffmpeg -version") // the first start after an install is slow
+        val started = System.nanoTime()
+        run("ffmpeg -version")
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("$ms ms", ms < 1_900)
     }
 
     /** The process is recreated for every job, and jobs can run back to back */
@@ -181,6 +194,40 @@ class EngineTest {
         val seconds = (System.nanoTime() - started) / 1e9
         assertTrue(r.log, r.stalls.isNotEmpty())
         assertTrue("forced cancel ends the job at once (took $seconds s)", r.crashed && seconds < 15)
+        assertTrue("waiting takes no CPU time: ${r.stalls}", r.stalls.all { it.load < 0.05f })
+    }
+
+    /** A frame that takes long to compute must not look like a hang */
+    @Test
+    fun slowWorkIsToldFromAHang() = runBlocking {
+        val sum = List(50) { "sin(X*Y+$it)" }.joinToString("+")
+        val r = run("ffmpeg -y -filter_threads 1 -f lavfi -i color=s=1280x720:r=1 -vf format=gray,geq=lum='$sum' -frames:v 1 -f null -", stallTimeoutMs = 1_000)
+        assertEquals(r.log, 0, r.returnCode)
+        assertTrue(r.log, r.stalls.isNotEmpty())
+        assertTrue("${r.stalls}", r.stalls.all { it.load > 0.5f })
+    }
+
+    /** `reverse` keeps every frame, so the decoder runs out of buffers and never gives another one */
+    @Test
+    fun hungDecoderIsToldFromSlowWork() = runBlocking {
+        val decoder = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isHardwareAccelerated && !it.isEncoder && it.name.startsWith("c2.") && "goldfish" !in it.name && "video/avc" in it.supportedTypes }
+        assumeTrue("no HW decoder (the one of the emulator cannot draw to a surface)", decoder)
+        val source = File(context.cacheDir, "hang.mp4")
+        assertEquals(0, run("ffmpeg -y -f lavfi -i testsrc2=s=1280x720:r=30:d=10 -c:v libx264 -preset ultrafast -pix_fmt yuv420p ${source.path}").returnCode)
+        val handle = EngineRun()
+        val stalls = mutableListOf<EngineEvent.Stalled>()
+        val r = run("ffmpeg -init_hw_device mediacodec=mc,create_window=1 -hwaccel mediacodec -hwaccel_device mc -hwaccel_output_format mediacodec " +
+            "-ndk_codec:v 1 -i ${source.path} -vf reverse -f null -", stallTimeoutMs = 3_000, run = handle) { e ->
+            if (e is EngineEvent.Stalled) {
+                stalls += e
+                if (stalls.size == 2) handle.cancel(graceMs = 0)
+            }
+        }
+        assertTrue(r.log, r.crashed)
+        Log.i(TAG, "$stalls")
+        assertTrue("$stalls", stalls.last().load < 0.3f)
+        source.delete()
+        Unit
     }
 
     /** External libraries are built in (gpl flavor) */

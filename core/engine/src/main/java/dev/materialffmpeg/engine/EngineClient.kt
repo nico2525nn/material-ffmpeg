@@ -89,8 +89,8 @@ class EngineClient private constructor(context: Context) {
                     trySend(EngineEvent.ProgressUpdate(Progress(frame, fps, outTimeUs, totalSize, speed, end)))
                 }
 
-                override fun onStalled(idleMs: Long) {
-                    trySend(EngineEvent.Stalled(idleMs))
+                override fun onStalled(idleMs: Long, load: Float) {
+                    trySend(EngineEvent.Stalled(idleMs, load))
                 }
 
                 override fun onFinished(returnCode: Int, emptyOutput: Boolean, errors: String?) {

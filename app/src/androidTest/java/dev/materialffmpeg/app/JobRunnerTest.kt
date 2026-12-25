@@ -9,9 +9,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.materialffmpeg.engine.EngineClient
 import dev.materialffmpeg.engine.EngineEvent
 import dev.materialffmpeg.engine.Tool
+import dev.materialffmpeg.preset.AudioEncoder
 import dev.materialffmpeg.preset.AudioSettings
 import dev.materialffmpeg.preset.CommandBuilder
+import dev.materialffmpeg.preset.Compatibility
 import dev.materialffmpeg.preset.Container
+import dev.materialffmpeg.preset.HwDecoder
 import dev.materialffmpeg.preset.MediaKind
 import dev.materialffmpeg.preset.OutputSettings
 import dev.materialffmpeg.preset.VideoEncoder
@@ -25,10 +28,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.ByteBuffer
 
 /** Jobs from start to the saved output, without the UI */
 @RunWith(AndroidJUnit4::class)
@@ -40,7 +45,7 @@ class JobRunnerTest {
     /** A runner of its own, as after a restart of the app */
     private fun newRunner(): JobRunner {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        return JobRunner(app, EngineClient.get(app), CommandBuilder(app.hwEncoders), app.selfTest, scope)
+        return JobRunner(app, EngineClient.get(app), CommandBuilder(app.hwEncoders, HwDecoderCatalog()), app.selfTest, scope)
     }
 
     private suspend fun JobRunner.result() = withTimeout(60_000) { state.first { it is JobState.Done || it is JobState.Failed } }
@@ -123,6 +128,119 @@ class JobRunnerTest {
             }
             file.delete()
         }
+    }
+
+    /** Or the tests below would pass without testing anything. Only the emulator has no HW encoder */
+    private fun assertHardwareAt1080p() = assertEquals(app.hwEncoders.allTests().isNotEmpty(),
+        VideoEncoder.entries.any { it.hardware && app.hwEncoders.find(it.codec, 1920, 1080, null) != null })
+
+    /** What cameras record, in the size that needs cropping, through the HW codecs where there are any */
+    @Test
+    fun cameraVideoKeepsItsFramesTimesAndRotation() = runBlocking {
+        app.selfTest.start()
+        withTimeout(180_000) { while (app.hwEncoders.pendingTests().isNotEmpty()) delay(200) }
+        assertHardwareAt1080p()
+        val plain = File(app.cacheDir, "plain.mp4")
+        val file = File(app.cacheDir, "camera.mp4")
+        for (args in listOf(
+            "-f lavfi -i testsrc2=s=1920x1080:r=30:d=3 -f lavfi -i sine=d=3 -vf format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709 -c:v libx264 -preset ultrafast -profile:v high -bf 2 -c:a aac ${plain.path}",
+            "-display_rotation 90 -i ${plain.path} -c copy ${file.path}",
+        )) assertTrue((EngineClient.get(app).execute(Tool.FFMPEG, listOf("-y") + args.split(" ")).toList().last { it is EngineEvent.Finished } as EngineEvent.Finished).succeeded)
+        val info = app.queries.probe(Uri.parse(file.path))
+        for (encoder in VideoEncoder.entries.filter { it.hardware && app.hwEncoders.find(it.codec, 1920, 1080, null) != null }) {
+            for (container in listOf(Container.MP4, Container.MKV)) for (height in listOf(null, 1280)) {
+                if (!Compatibility.canEncodeVideo(encoder.codec, container)) continue
+                val e = CommandBuilder.defaultEncode(encoder, info.video!!).copy(height = height)
+                val settings = OutputSettings(container, e, AudioSettings.Encode(AudioEncoder.AAC, 128), startUs = 500_000, endUs = 2_500_000)
+                val runner = newRunner()
+                val decoding = runner.builder.build(settings, info, "", "").decoding
+                val what = "${encoder.ffName} $container $height $decoding"
+                val direct = app.hwEncoders.find(encoder.codec, 1920, 1080, e.mode)!!.direct
+                if (direct && height == null && container == Container.MP4) assertEquals(what, CommandBuilder.Decoding.DIRECT, decoding)
+                runner.runSettings(SettingsJob(InputFile(Uri.parse(file.path), file.name, file.length()), info, settings, emptyList()))
+                val state = runner.result()
+                assertTrue("$what: $state", state is JobState.Done)
+                assertFalse("$what ran again in software", app.getString(R.string.log_software_decoding) in runner.log.value)
+                val uri = (state as JobState.Done).outputs[0]
+                val out = app.queries.probe(uri)
+                val frames = runner.log.value.last { "frame=" in it }
+                app.contentResolver.delete(uri, null, null)
+                Log.i("MffJobs", "$what: ${out.video} $frames")
+                assertEquals(what, height ?: 1920, out.video!!.displayHeight)
+                assertTrue("$what: $frames", Regex("frame= *60 ").containsMatchIn(frames))
+                assertEquals(what, 2_000_000.0, out.durationUs.toDouble(), 100_000.0)
+            }
+        }
+        plain.delete()
+        file.delete()
+        Unit
+    }
+
+    /**
+     * HW decoding must give the frames FFmpeg's decoder gives, also where the file says little or misleads: frames
+     * hidden by an edit list (from cutting without encoding) at the start and the end, and AVI, which has no timestamps.
+     */
+    @Test
+    fun hardwareDecodingKeepsTheRightFrames() = runBlocking {
+        app.selfTest.start()
+        withTimeout(180_000) { while (app.hwEncoders.pendingTests().isNotEmpty()) delay(200) }
+        assertHardwareAt1080p()
+        val (plain, cut, short, avi) = listOf("plain.mp4", "cut.mp4", "short.mp4", "plain.avi").map { File(app.cacheDir, it) }
+        for (args in listOf(
+            "-f lavfi -i testsrc2=s=1920x1080:r=30:d=3 -vf format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709 -c:v libx264 -preset ultrafast -profile:v high -bf 2 ${plain.path}",
+            "-ss 1 -i ${plain.path} -c copy ${cut.path}",
+            "-i ${plain.path} -c copy ${avi.path}",
+        )) assertTrue((EngineClient.get(app).execute(Tool.FFMPEG, listOf("-y") + args.split(" ")).toList().last { it is EngineEvent.Finished } as EngineEvent.Finished).succeeded)
+        // The edit list ends 0.5 s early: type, version and flags, number of entries, duration of the first
+        val bytes = cut.readBytes()
+        val file = ByteBuffer.wrap(bytes)
+        val elst = String(bytes, Charsets.ISO_8859_1).indexOf("elst")
+        assertEquals(1, file.getInt(elst + 8))
+        file.putInt(elst + 12, file.getInt(elst + 12) / 4 * 3)
+        short.writeBytes(bytes)
+
+        val encoder = VideoEncoder.entries.firstOrNull { it.hardware && app.hwEncoders.find(it.codec, 1920, 1080, null) != null }
+        for ((input, expected) in listOf(cut to 60, short to 45, avi to 90)) for (container in listOf(Container.MP4, Container.MKV)) {
+            if (encoder == null) break
+            val info = app.queries.probe(Uri.parse(input.path))
+            val settings = OutputSettings(container, CommandBuilder.defaultEncode(encoder, info.video!!), AudioSettings.Disabled)
+            val runner = newRunner()
+            val decoding = runner.builder.build(settings, info, "", "").decoding
+            val what = "${input.name} ${encoder.ffName} $decoding"
+            assertNotEquals(what, CommandBuilder.Decoding.SOFTWARE, decoding)
+            runner.runSettings(SettingsJob(InputFile(Uri.parse(input.path), input.name, input.length()), info, settings, emptyList()))
+            val state = runner.result()
+            assertTrue("$what: $state", state is JobState.Done)
+            assertFalse("$what ran again in software", app.getString(R.string.log_software_decoding) in runner.log.value)
+            val uri = (state as JobState.Done).outputs[0]
+            val seconds = app.queries.probe(uri).durationUs / 1e6
+            app.contentResolver.delete(uri, null, null)
+            val frames = runner.log.value.last { "frame=" in it }
+            Log.i("MffJobs", "$what: $seconds s $frames")
+            assertTrue("$what: $frames", Regex("frame= *$expected ").containsMatchIn(frames))
+            assertEquals(what, expected / 30.0, seconds, 0.1)
+        }
+        listOf(plain, cut, short, avi).forEach { it.delete() }
+    }
+
+    /** A decoder that does not work costs a second attempt, not the job */
+    @Test
+    fun failingHardwareDecoderIsReplaced() = runBlocking {
+        val file = File(app.cacheDir, "ffv1.mkv")
+        EngineClient.get(app).execute(Tool.FFMPEG, "-y -f lavfi -i testsrc2=s=2560x1440:d=0.2 -c:v ffv1 -pix_fmt yuv420p ${file.path}".split(" ")).toList()
+        val info = app.queries.probe(Uri.parse(file.path))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val runner = JobRunner(app, EngineClient.get(app), CommandBuilder(app.hwEncoders) { HwDecoder("there is none for FFV1", direct = false) }, app.selfTest, scope)
+        val settings = OutputSettings(Container.MP4, CommandBuilder.defaultEncode(VideoEncoder.LIBX264, info.video!!), AudioSettings.Disabled)
+        // Only 8-bit video gets a HW decoder
+        assertEquals(CommandBuilder.Decoding.HARDWARE, runner.builder.build(settings, info, "", "").decoding)
+        runner.runSettings(SettingsJob(InputFile(Uri.parse(file.path), file.name, file.length()), info, settings, emptyList()))
+        val state = runner.result()
+        assertTrue("$state", state is JobState.Done)
+        assertTrue(app.getString(R.string.log_software_decoding) in runner.log.value)
+        (state as JobState.Done).outputs.forEach { app.contentResolver.delete(it, null, null) }
+        file.delete()
+        Unit
     }
 
     @Test

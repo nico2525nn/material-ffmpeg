@@ -74,8 +74,8 @@ data class SettingsJob(val input: InputFile, val info: MediaInfo, val settings: 
 
 /**
  * Runs the user's jobs one at a time and publishes their state. There is a single instance in the Application,
- * so jobs survive screen recreation. HW failures, hangs and empty outputs are reported with an offer to retry
- * on the SW encoder. Jobs pause the HW self-test while they run.
+ * so jobs survive screen recreation. When a HW encoder fails, hangs or gives an empty output, that is reported with
+ * an offer to retry on the SW encoder. Jobs pause the HW self-test while they run.
  */
 class JobRunner(
     private val context: Context,
@@ -121,25 +121,34 @@ class JobRunner(
     fun describe(uri: Uri): InputFile = store.describe(uri).let { (name, size) -> InputFile(uri, name, size) }
 
     /**
-     * Runs once with the given settings (no automatic HW -> SW fallback).
-     * When the HW encoder may be the reason of a failure, Failed.softwareRetry offers the SW one.
+     * Runs with the given settings. When the HW decoder may be the reason of a failure, the job runs again with the
+     * SW one, which gives the same picture. The encoder is never replaced silently: Failed.softwareRetry offers the SW one.
      */
     fun runSettings(request: SettingsJob) = launchJob(JobKind.BUILDER) {
+        val started = SystemClock.elapsedRealtime()
+        runSettings(request, started, hardwareDecoding = true) ?: run {
+            _log.update { it + context.getString(R.string.log_software_decoding) }
+            runSettings(request, started, hardwareDecoding = false)!!
+        }
+    }
+
+    /** Null when it failed and is worth trying again without the HW decoder */
+    private suspend fun runSettings(request: SettingsJob, started: Long, hardwareDecoding: Boolean): JobState? {
         val (input, info, settings, extraArgs) = request
         val spec = builder.build(settings, info, "", "", extraArgs).output
         val encode = settings.video as? VideoSettings.Encode
         val custom = settings.video as? VideoSettings.Custom
         val name = outputFileName(input.name, settings, spec.ext, spec.kind)
-        val started = SystemClock.elapsedRealtime()
         val outUri = store.create(name, spec.mime, spec.kind)
-        val args = builder.build(settings, info, input.uri.toString(), outUri.toString(), extraArgs).args
+        val built = builder.build(settings, info, input.uri.toString(), outUri.toString(), extraArgs, hardwareDecoding)
         val hardware = encode?.encoder?.hardware == true
+        val decodes = built.decoding != CommandBuilder.Decoding.SOFTWARE
         val expected = (settings.endUs ?: info.durationUs) - (settings.startUs ?: 0)
         val label = encode?.encoder?.ffName ?: custom?.encoder ?: "copy"
         val result = discardOnError(outUri, name) {
-            execute(JobKind.BUILDER, label, hardware, Tool.FFMPEG, args, expectedUs = expected)
+            execute(JobKind.BUILDER, label, hardware, Tool.FFMPEG, built.args, expectedUs = expected, hardwareDecoder = decodes)
         }
-        when {
+        return when {
             cancelRequested -> {
                 if (store.delete(outUri)) JobState.Idle
                 else JobState.Failed(JobKind.BUILDER, context.getString(R.string.error_partial_left, name))
@@ -154,9 +163,11 @@ class JobRunner(
                     SystemClock.elapsedRealtime() - started, label)
             }
             else -> {
-                val message = if (store.delete(outUri)) result.message
+                val deleted = store.delete(outUri)
+                if (deleted && decodes && result.blameHardware) return null
+                val message = if (deleted) result.message
                 else result.message + "\n" + context.getString(R.string.error_partial_left, name)
-                JobState.Failed(JobKind.BUILDER, message, if (result.blameHardware) request.withSoftwareEncoder() else null)
+                JobState.Failed(JobKind.BUILDER, message, if (hardware && result.blameHardware) request.withSoftwareEncoder() else null)
             }
         }
     }
@@ -276,13 +287,16 @@ class JobRunner(
         val message: String,
         /** Stopped by the time limit, but what was encoded until then is a complete file */
         val partial: Boolean = false,
-        /** The failure can come from the HW encoder (and not from the files) */
+        /** The failure can come from the HW codecs (and not from the files) */
         val blameHardware: Boolean = false,
     )
 
     private suspend fun execute(
         kind: JobKind, label: String, hardware: Boolean, tool: Tool, args: List<String>, expectedUs: Long,
+        /** A HW decoder takes part. Like the encoder it can hang or fail */
+        hardwareDecoder: Boolean = false,
     ): Result {
+        val usesCodecs = hardware || hardwareDecoder
         var finished: EngineEvent.Finished? = null
         var crashed = false
         var hwStalled = false
@@ -308,12 +322,18 @@ class JobRunner(
                     _state.update { s -> (s as? JobState.Running)?.copy(fraction = fraction, speed = p.speed.takeIf { !it.isNaN() } ?: 0.0, etaSec = eta, stalled = false) ?: s }
                 }
                 is EngineEvent.Stalled -> {
-                    // A hung HW encoder is ended here. Opening a slow input and finishing the file take their time as well,
+                    // A hung HW codec is ended here. Opening a slow input and finishing the file take their time as well,
                     // so those get longer than the middle of the encode
                     val nearEnd = expectedUs > 0 && outTimeUs >= expectedUs - maxOf(2_000_000, expectedUs / 50)
+                    val hung = when {
+                        hardware -> e.idleMs >= (if (!framesSeen) HW_START_STALL_MS else if (nearEnd) HW_END_STALL_MS else HW_STALL_MS)
+                        // A slow SW encoder can take minutes for its first frames. It is only the decoder when nothing computes
+                        hardwareDecoder -> e.idleMs >= (if (nearEnd) HW_END_STALL_MS else SW_STALL_MS) && e.load < HUNG_LOAD
+                        else -> false
+                    }
                     when {
                         finalizing || timedOut -> Unit // after the time limit, the grace period is what ends it
-                        hardware && e.idleMs >= (if (!framesSeen) HW_START_STALL_MS else if (nearEnd) HW_END_STALL_MS else HW_STALL_MS) -> {
+                        hung -> {
                             hwStalled = true
                             run.cancel(graceMs = 0)
                         }
@@ -331,12 +351,12 @@ class JobRunner(
             timedOut -> if (f?.returnCode == EXIT_SIGINT && !f.emptyOutput) Result(false, context.getString(R.string.error_time_limit_saved), partial = true)
             else Result(false, context.getString(R.string.error_time_limit))
             hwStalled -> Result(false, context.getString(R.string.error_hw_not_responding), blameHardware = true)
-            crashed || f == null -> Result(false, context.getString(R.string.error_engine_crashed), blameHardware = hardware)
-            f.emptyOutput -> Result(false, context.getString(R.string.error_empty_output), blameHardware = hardware)
+            crashed || f == null -> Result(false, context.getString(R.string.error_engine_crashed), blameHardware = usesCodecs)
+            f.emptyOutput -> Result(false, context.getString(R.string.error_empty_output), blameHardware = usesCodecs)
             // The reason comes from FFmpeg's log levels (error or worse) and the engine, not from guessing at text
             else -> Result(false, summarize(f.errors).ifEmpty {
                 context.getString(if (f.engineFailure) R.string.error_engine_crashed else R.string.error_exit_code, f.returnCode)
-            }, blameHardware = hardware && f.returnCode !in FILE_ERRORS)
+            }, blameHardware = usesCodecs && f.returnCode !in FILE_ERRORS)
         }
     }
 
@@ -364,6 +384,8 @@ class JobRunner(
         const val HW_START_STALL_MS = 60_000L
         const val HW_END_STALL_MS = 120_000L
         const val SW_STALL_MS = 60_000L
+        /** CPU cores in use. Asking a hung decoder for frames over and over takes 0.1 to 0.2; an encoder at work about 1 or more */
+        const val HUNG_LOAD = 0.5f
         /** +faststart rewrites the whole file */
         const val TIME_LIMIT_GRACE_MS = 10 * 60_000L
         const val MAX_LOG = 2000

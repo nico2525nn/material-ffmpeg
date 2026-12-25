@@ -118,6 +118,7 @@
     <string name="job_channel">Running jobs</string>
     <string name="job_running">Running FFmpeg</string>
     <string name="error_time_limit">Android stopped the job: apps may work in the background for 6 hours a day at most</string>
+    <string name="log_software_decoding">Hardware decoding failed. Trying again with software decoding</string>
     <string name="error_interrupted">The last job was interrupted because the app was closed. Its unfinished output was deleted</string>
     <string name="busy">Wait for the current job to finish</string>
     <string name="error_time_limit_saved">Android stopped the job: apps may work in the background for 6 hours a day at most. The part finished until then was saved</string>

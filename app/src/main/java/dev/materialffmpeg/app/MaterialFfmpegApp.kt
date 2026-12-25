@@ -18,7 +18,7 @@ class MaterialFfmpegApp : Application() {
     val hwEncoders by lazy { HwEncoderCatalog(this) }
     val selfTest by lazy { HwSelfTest(this, engine, hwEncoders, scope) }
     val queries by lazy { EngineQueries(this, engine, selfTest) }
-    val jobs by lazy { JobRunner(this, engine, CommandBuilder(hwEncoders), selfTest, scope) }
+    val jobs by lazy { JobRunner(this, engine, CommandBuilder(hwEncoders, HwDecoderCatalog()), selfTest, scope) }
 
     fun prewarm() = engine.prewarm()
     fun releasePrewarm() = engine.releasePrewarm()

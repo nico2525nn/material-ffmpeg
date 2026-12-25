@@ -8,7 +8,7 @@ import kotlin.math.roundToLong
  * Everything added automatically (codec_name / operating_rate for HW encoders, color tag fixes, ...) shows up
  * in the arguments, so the generated command tells exactly what will happen.
  */
-class CommandBuilder(private val hw: HardwareEncoders) {
+class CommandBuilder(private val hw: HardwareEncoders, private val decoders: HardwareDecoders = HardwareDecoders { null }) {
 
     data class Result(
         val args: List<String>,
@@ -17,9 +17,30 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         val problems: List<Problem>,
         /** What is lost although the command runs */
         val notes: List<Note>,
+        val decoding: Decoding = Decoding.SOFTWARE,
     )
 
-    fun build(s: OutputSettings, info: MediaInfo, input: String, output: String, extraArgs: List<String> = emptyList()): Result {
+    /** How the video gets from the file to the encoder */
+    enum class Decoding(val inputArgs: List<String>) {
+        SOFTWARE(emptyList()),
+
+        /** HW decoder, frames in memory. The rate gets it to run at full speed */
+        HARDWARE(listOf("-hwaccel", "mediacodec", "-operating_rate:v", "240")),
+
+        /**
+         * HW decoder drawing into the input surface of the HW encoder. The fastest way, but no filter can touch the pixels.
+         * That includes turning them, so the rotation stays a tag of the file. The encoder needs `-ndk_codec 1` as well.
+         */
+        DIRECT(
+            listOf("-init_hw_device", "mediacodec=mc,create_window=1") + HARDWARE.inputArgs +
+                listOf("-hwaccel_device", "mc", "-hwaccel_output_format", "mediacodec", "-ndk_codec:v", "1", "-noautorotate"),
+        ),
+    }
+
+    /** @param hardwareDecoding false to decode in software whatever the device offers */
+    fun build(
+        s: OutputSettings, info: MediaInfo, input: String, output: String, extraArgs: List<String> = emptyList(), hardwareDecoding: Boolean = true,
+    ): Result {
         val problems = mutableListOf<Problem>()
         val notes = mutableListOf<Note>()
         val c = s.container
@@ -29,7 +50,9 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         val audio = if (tracks.isEmpty()) AudioSettings.Disabled else s.audio
         if (video == VideoSettings.Disabled && audio == AudioSettings.Disabled) problems += Problem.NoStreams
 
+        val decoding = if (hardwareDecoding && video is VideoSettings.Encode) decoding(video, v!!, c, extraArgs) else Decoding.SOFTWARE
         val args = mutableListOf("-y")
+        args += decoding.inputArgs
         s.startUs?.let { args += listOf("-ss", time(it)) }
         s.endUs?.let { args += listOf("-to", time(it)) }
         args += listOf("-i", input)
@@ -59,7 +82,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
                 args += listOf("-c:v", "copy")
                 if (v.codec == "hevc" && c.isQuickTime) args += listOf("-tag:v", "hvc1")
             }
-            is VideoSettings.Encode -> args += encodeVideo(video, v!!, c, problems)
+            is VideoSettings.Encode -> args += encodeVideo(video, v!!, c, decoding, problems)
             is VideoSettings.Custom -> args += customVideo(video, v!!, c)
         }
 
@@ -91,7 +114,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         if (c.isQuickTime || c == Container.M4A) args += listOf("-movflags", "+faststart")
         args += extraArgs
         args += listOf("-f", c.muxer, output)
-        return Result(args, OutputSpec(c.ext, c.mime, c.muxer, c.kind), problems, notes)
+        return Result(args, OutputSpec(c.ext, c.mime, c.muxer, c.kind), problems, notes, decoding)
     }
 
     /** Keeps the subtitles the container can hold, converting text formats; the others are reported */
@@ -119,7 +142,28 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         return out + options(a.options)
     }
 
-    private fun encodeVideo(e: VideoSettings.Encode, v: VideoStream, c: Container, problems: MutableList<Problem>): List<String> {
+    private fun decoding(e: VideoSettings.Encode, v: VideoStream, c: Container, extraArgs: List<String>): Decoding {
+        // MediaCodec does not say which frames are interlaced. Asked for frames in memory, it gives 10-bit video as 8-bit
+        if (v.interlaced || (v.pixFmt != "yuv420p" && v.pixFmt != "yuvj420p")) return Decoding.SOFTWARE
+        val decoder = decoders.find(v) ?: return Decoding.SOFTWARE
+        if (!e.encoder.hardware) {
+            // Below this size decoding is a small part of the work, and FFmpeg's decoders cope better with damaged files
+            return if (v.width.toLong() * v.height >= 2560 * 1440) Decoding.HARDWARE else Decoding.SOFTWARE
+        }
+        val (w, h) = outputSize(v, e.height)
+        val untouched = e.height.let { it == null || it == v.displayHeight } && e.fps == null && w == v.displayWidth && h == v.displayHeight
+        val direct = decoder.direct && hw.find(e.encoder.codec, w, h, e.mode)?.direct == true && untouched &&
+            v.pixFmt == "yuv420p" && v.colorRange != "pc" && !v.isRgb && !v.isHdr &&
+            // Encoders need whole blocks. 8 lines are fine: every camera records 1920x1080 this way
+            v.width % 16 == 0 && v.height % 8 == 0 &&
+            // The other muxers want the codec headers before the first frame, which only encoding from memory provides
+            c.isQuickTime &&
+            // Anything the user adds may need frames in memory
+            extraArgs.isEmpty() && e.options.isEmpty()
+        return if (direct) Decoding.DIRECT else Decoding.HARDWARE
+    }
+
+    private fun encodeVideo(e: VideoSettings.Encode, v: VideoStream, c: Container, decoding: Decoding, problems: MutableList<Problem>): List<String> {
         if (!Compatibility.canEncodeVideo(e.encoder.codec, c)) problems += Problem.NotAllowed(c, e.encoder.codec.label)
         val (w, h) = outputSize(v, e.height)
         val fps = e.fps ?: v.fps
@@ -131,12 +175,15 @@ class CommandBuilder(private val hw: HardwareEncoders) {
         val toneMap = v.isHdr && !tenBit
         val tags = if (toneMap) ColorTags.BT709 else colorTags(v)
         val chain = buildList {
-            if (v.hasBogusColorTags) add(tags.setparams)
-            if (toneMap) addAll(toneMap(v))
+            if (decoding == Decoding.HARDWARE) add(sourceTags(v)) else if (v.hasBogusColorTags) add(tags.setparams)
+            // Scaling to a smaller size first leaves fewer pixels to tone-map
+            val shrink = v.displayHeight > h
+            if (toneMap && !shrink) addAll(toneMap(v))
             addAll(resize(v, e.height))
+            if (toneMap && shrink) addAll(toneMap(v))
             if (e.fps != null) add("fps=${trimNumber(e.fps)}")
             if (e.encoder.hardware && v.isRgb) add("scale=out_color_matrix=bt709")
-            add(if (tenBit) "format=yuv420p10le" else "format=yuv420p")
+            if (decoding != Decoding.DIRECT) add(if (tenBit) "format=yuv420p10le" else "format=yuv420p")
             // HW encoders need every tag (Qualcomm writes ycgco / log316 for missing ones), and since FFmpeg 9 the
             // encoder takes them from the frame, not from -color_primaries / -color_trc. SW encoders cope with none
             if (e.encoder.hardware) add(tags.setparams)
@@ -150,6 +197,7 @@ class CommandBuilder(private val hw: HardwareEncoders) {
             } else {
                 // Pin the implementation to avoid the software one (c2.android.*)
                 out += listOf("-codec_name", hwEnc.name)
+                if (decoding == Decoding.DIRECT) out += listOf("-ndk_codec", "1")
             }
             val kbps = hwEnc?.maxBitrateKbps?.let { e.bitrateKbps.coerceAtMost(it) } ?: e.bitrateKbps
             when (e.mode) {
@@ -157,8 +205,8 @@ class CommandBuilder(private val hw: HardwareEncoders) {
                 RateMode.CBR -> out += listOf("-bitrate_mode", "cbr", "-b:v", "${kbps}k")
                 else -> out += listOf("-bitrate_mode", "vbr", "-b:v", "${kbps}k")
             }
-            // Without this the encoder runs at power-saving clocks, about real time (240 is enough; too large gives EINVAL)
-            out += listOf("-operating_rate", "240", "-g", (fps * 2).roundToLong().coerceAtLeast(1).toString())
+            hwEnc?.operatingRate?.let { out += listOf("-operating_rate", it.toString()) }
+            out += listOf("-g", (fps * 2).roundToLong().coerceAtLeast(1).toString())
             // Converts full-range input (screen recordings, images) instead of only relabeling it
             out += listOf("-color_range", "tv")
         } else {
@@ -217,10 +265,19 @@ class CommandBuilder(private val hw: HardwareEncoders) {
     /** All tags are set first because zscale finds no conversion path when one is missing */
     private fun toneMap(v: VideoStream): List<String> {
         val tags = colorTags(v).let { if (v.isRgb) it.copy(space = "gbr") else it }
+        // Our own filter (patch 0006) does the same in one step, several times as fast
+        if (tags.space == "bt2020nc" && tags.primaries == "bt2020") return listOf(tags.setparams, "tonemap_lut")
         return listOf(
             tags.setparams, "zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709",
             "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv",
         )
+    }
+
+    /** What the file says. The frames of a HW decoder carry what the codec makes of it, which can differ */
+    private fun sourceTags(v: VideoStream): String {
+        val tags = if (v.hasBogusColorTags) ColorTags.BT709
+        else ColorTags(v.colorSpace ?: "unknown", v.colorPrimaries ?: "unknown", v.colorTransfer ?: "unknown")
+        return tags.setparams + ":range=" + if (v.colorRange == "pc" || v.pixFmt == "yuvj420p") "pc" else "tv"
     }
 
     private data class ColorTags(val space: String, val primaries: String, val transfer: String) {

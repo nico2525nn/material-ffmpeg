@@ -2,13 +2,17 @@ package dev.materialffmpeg.app
 
 import android.content.Context
 import android.media.MediaCodecInfo
+import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecInfo.EncoderCapabilities
 import android.media.MediaCodecList
 import android.os.Build
+import dev.materialffmpeg.preset.HardwareDecoders
 import dev.materialffmpeg.preset.HardwareEncoders
+import dev.materialffmpeg.preset.HwDecoder
 import dev.materialffmpeg.preset.HwEncoder
 import dev.materialffmpeg.preset.RateMode
 import dev.materialffmpeg.preset.VideoCodec
+import dev.materialffmpeg.preset.VideoStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,12 +75,18 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         _results.value = _results.value + (test.key to ok)
     }
 
-    /** One self-test item (implementation x rate control) */
-    data class Test(val name: String, val codec: VideoCodec, val mode: RateMode) {
-        val key get() = "$name|$mode"
+    /** One self-test item: a rate control of an implementation, or with null, whether it takes frames straight from a decoder */
+    data class Test(val name: String, val codec: VideoCodec, val mode: RateMode?) {
+        val key get() = "$name|${mode ?: "DIRECT"}"
     }
 
-    fun allTests(): List<Test> = entries.flatMap { e -> e.modes.map { Test(e.info.name, e.codec, it) } }
+    /** Direct passing comes last, as it matters least and needs a rate control that works */
+    fun allTests(): List<Test> = entries.flatMap { e -> e.modes.map { Test(e.info.name, e.codec, it) } } +
+        entries.filter { isCodec2(it.info.name) }.map { Test(it.info.name, it.codec, null) }
+
+    /** A rate control for the direct test, null when the implementation failed with all of them */
+    fun workingMode(test: Test): RateMode? = entries.first { it.info.name == test.name && it.codec == test.codec }.modes
+        .firstOrNull { _results.value[Test(test.name, test.codec, it).key] == true }
 
     fun pendingTests() = allTests().filter { it.key !in _results.value }
 
@@ -84,7 +94,7 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         val results = _results.value
         return entries.asSequence()
             .filter { it.codec == codec && it.supportsSize(width, height) }
-            .mapNotNull { e -> e.evaluate(results, mode) }
+            .mapNotNull { e -> e.evaluate(results, width, height, mode) }
             .sortedByDescending { it.verified == true } // a tested implementation beats an untested one
             .firstOrNull()
     }
@@ -93,19 +103,87 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
      * What this implementation offers once the self-test results are applied, or null if it cannot serve the
      * request. A rate control counts as usable until the self-test says otherwise (not tested yet = usable).
      */
-    private fun Entry.evaluate(results: Map<String, Boolean>, mode: RateMode?): HwEncoder? {
+    private fun Entry.evaluate(results: Map<String, Boolean>, width: Int, height: Int, mode: RateMode?): HwEncoder? {
         fun result(m: RateMode): Boolean? = results[Test(info.name, codec, m).key]
 
         val usable = modes.filterTo(mutableSetOf()) { result(it) != false }
         if (usable.isEmpty() || (mode != null && mode !in usable)) return null
         val verified = if (mode != null) result(mode) else true.takeIf { usable.any { result(it) == true } }
-        return HwEncoder(info.name, codec, usable, maxKbps, verified)
+        return HwEncoder(
+            info.name, codec, usable, maxKbps, verified,
+            operatingRate = operatingRate(info.name),
+            // FFmpeg does not round the size up here, so it has to be listed or the one the self-test used
+            direct = results[Test(info.name, codec, null).key] == true &&
+                (video!!.supports(width, height, wholeBlocks = false) || setOf(width, height) == setOf(1920, 1080)),
+        )
     }
 
     private fun Entry.supportsSize(width: Int, height: Int) =
-        video!!.isSizeSupported(width, height) || video.isSizeSupported(height, width)
+        video!!.supports(width, height, wholeBlocks = codec == VideoCodec.H264 || codec == VideoCodec.HEVC)
 
     private companion object {
         const val FINGERPRINT = "_fingerprint"
+    }
+}
+
+/**
+ * Value for -operating_rate of an encoder. Qualcomm's run at power-saving clocks without it.
+ * MediaTek's take it as a limit and get less than half as fast, so the others go without.
+ */
+internal fun operatingRate(name: String): Int? = 240.takeIf { ".qti." in name || ".qcom." in name }
+
+/**
+ * Whether a codec takes this size, upright or turned. With [wholeBlocks] the size is rounded up to 16, which is what
+ * FFmpeg does for H.264 and HEVC encoders before it marks the rest as cropped. MediaTek's list only such sizes, so
+ * 1080p would look unsupported.
+ */
+private fun MediaCodecInfo.VideoCapabilities.supports(width: Int, height: Int, wholeBlocks: Boolean): Boolean {
+    fun either(w: Int, h: Int) = isSizeSupported(w, h) || isSizeSupported(h, w)
+    fun up(n: Int) = (n + 15) / 16 * 16
+    return either(width, height) || (wholeBlocks && either(up(width), up(height)))
+}
+
+/**
+ * Codec2 renders a frame before the call returns. The older OMX components do it later, so the end of the stream could
+ * overtake the last frame on its way to the encoder.
+ */
+internal fun isCodec2(name: String) = name.startsWith("c2.")
+
+/**
+ * The device's HW decoders, chosen the way FFmpeg does it: the first one listed that has the profile of the stream.
+ * It cannot be told to use another one.
+ */
+class HwDecoderCatalog : HardwareDecoders {
+
+    private val decoders by lazy {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder && !it.isSoftwareOnly && !it.name.startsWith("OMX.google.") }
+    }
+
+    override fun find(v: VideoStream): HwDecoder? {
+        val codec = VideoCodec.entries.firstOrNull { it.ffName == v.codec } ?: return null
+        val profile = PROFILES[codec to v.profile] ?: return null
+        for (info in decoders) {
+            val type = info.supportedTypes.firstOrNull { it.equals(codec.mime, ignoreCase = true) } ?: continue
+            val caps = info.getCapabilitiesForType(type)
+            if (caps.profileLevels.none { it.profile == profile }) continue
+            val video = caps.videoCapabilities
+            // Streams are coded in whole blocks anyway
+            val fits = video != null && video.supports(v.width, v.height, wholeBlocks = true)
+            return if (info.isHardwareAccelerated && fits) HwDecoder(info.name, direct = isCodec2(info.name)) else null
+        }
+        return null
+    }
+
+    private companion object {
+        /** Names of ffprobe. 8-bit only, see CommandBuilder.decoding */
+        val PROFILES = mapOf(
+            (VideoCodec.H264 to "Constrained Baseline") to CodecProfileLevel.AVCProfileConstrainedBaseline,
+            (VideoCodec.H264 to "Baseline") to CodecProfileLevel.AVCProfileBaseline,
+            (VideoCodec.H264 to "Main") to CodecProfileLevel.AVCProfileMain,
+            (VideoCodec.H264 to "High") to CodecProfileLevel.AVCProfileHigh,
+            (VideoCodec.HEVC to "Main") to CodecProfileLevel.HEVCProfileMain,
+            (VideoCodec.VP9 to "Profile 0") to CodecProfileLevel.VP9Profile0,
+            (VideoCodec.AV1 to "Main") to CodecProfileLevel.AV1ProfileMain8,
+        )
     }
 }

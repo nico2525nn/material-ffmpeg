@@ -10,8 +10,11 @@ interface IJobCallback {
 
     void onProgress(long frame, double fps, long outTimeUs, long totalSize, double speed, boolean end);
 
-    /** No progress for idleMs milliseconds (possibly hung). Repeats every stallTimeout while stuck */
-    void onStalled(long idleMs);
+    /**
+     * No progress for idleMs milliseconds (possibly hung). Repeats every stallTimeout while stuck.
+     * load: CPU cores the process kept busy on average since progress stopped or, when repeated, since the last call
+     */
+    void onStalled(long idleMs, float load);
 
     /**
      * emptyOutput: some output got nothing encoded, whatever the exit code.
