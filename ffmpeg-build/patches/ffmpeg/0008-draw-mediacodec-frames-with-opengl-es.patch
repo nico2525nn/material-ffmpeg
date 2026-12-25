@@ -1,0 +1,1024 @@
+--- a/configure
++++ b/configure
+@@ -3345,6 +3345,7 @@ d3d12va_deps="dxva_h ID3D12Device ID3D12VideoDecoder"
+ dxva2_deps="dxva2api_h DXVA2_ConfigPictureDecode ole32 user32"
+ ffnvcodec_deps_any="libdl LoadLibrary"
+ mediacodec_deps="android mediandk pthreads"
++mediacodec_extralibs="-lEGL -lGLESv3"
+ nvdec_deps="ffnvcodec"
+ vaapi_x11_deps="xlib_x11"
+ videotoolbox_hwaccel_deps="videotoolbox pthreads"
+@@ -3584,6 +3585,7 @@ av1_amf_decoder_deps="amf"
+ av1_cuvid_decoder_deps="cuvid CUVIDAV1PICPARAMS"
+ av1_d3d12va_encoder_deps="d3d12va d3d12va_av1_headers"
+ av1_d3d12va_encoder_select="cbs_av1 d3d12va_encode"
++scale_mediacodec_filter_deps="mediacodec"
+ av1_mediacodec_decoder_deps="mediacodec"
+ av1_mediacodec_encoder_deps="mediacodec"
+ av1_mediacodec_encoder_select="extract_extradata_bsf"
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -139,7 +139,7 @@ OBJS-$(CONFIG_LPC)                     += lpc.o
+ OBJS-$(CONFIG_LSP)                     += lsp.o
+ OBJS-$(CONFIG_LZF)                     += lzf.o
+ OBJS-$(CONFIG_ME_CMP)                  += me_cmp.o
+-OBJS-$(CONFIG_MEDIACODEC)              += mediacodecdec_common.o mediacodec_surface.o mediacodec_wrapper.o mediacodec_sw_buffer.o
++OBJS-$(CONFIG_MEDIACODEC)              += mediacodecdec_common.o mediacodec_gl.o mediacodec_surface.o mediacodec_wrapper.o mediacodec_sw_buffer.o
+ OBJS-$(CONFIG_MPEG_ER)                 += mpeg_er.o
+ OBJS-$(CONFIG_MPEGAUDIO)               += mpegaudio.o mpegaudiodec_common.o \
+                                           mpegaudiodata.o
+@@ -1367,7 +1367,7 @@ SKIPHEADERS-$(CONFIG_LIBAOM)           += libaom.h
+ SKIPHEADERS-$(CONFIG_LIBJXL)           += libjxl.h
+ SKIPHEADERS-$(CONFIG_LIBVPX)           += libvpx.h
+ SKIPHEADERS-$(CONFIG_LIBWEBP_ENCODER)  += libwebpenc_common.h
+-SKIPHEADERS-$(CONFIG_MEDIACODEC)       += mediacodecdec_common.h mediacodec_surface.h mediacodec_wrapper.h mediacodec_sw_buffer.h
++SKIPHEADERS-$(CONFIG_MEDIACODEC)       += mediacodecdec_common.h mediacodec_gl.h mediacodec_surface.h mediacodec_wrapper.h mediacodec_sw_buffer.h
+ SKIPHEADERS-$(CONFIG_MEDIAFOUNDATION)  += mf_utils.h
+ SKIPHEADERS-$(CONFIG_NVDEC)            += nvdec.h
+ SKIPHEADERS-$(CONFIG_NVENC)            += nvenc.h
+--- /dev/null
++++ b/libavcodec/mediacodec_gl.c
+@@ -0,0 +1,440 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * Decoder -> AImageReader -> OpenGL ES -> input surface of an encoder.
++ *
++ * What to do with the pixels comes from vf_scale_mediacodec. The drawing happens here, because only the encoder
++ * knows which frames are left after filtering, and their final timestamps.
++ */
++
++#include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES3/gl3.h>
++#include <GLES2/gl2ext.h>
++#include <android/hardware_buffer.h>
++#include <android/native_window.h>
++#include <media/NdkImageReader.h>
++
++#include "libavutil/common.h"
++#include "libavutil/error.h"
++#include "libavutil/log.h"
++#include "libavutil/mem.h"
++
++#include "mediacodec_gl.h"
++
++/* How long a decoder may take to draw a frame it has already decoded */
++#define IMAGE_TIMEOUT_S 5
++
++struct FFMediaCodecGL {
++    AImageReader *reader;
++
++    EGLDisplay display;
++    EGLContext context;
++    EGLSurface surface;
++    int width, height;
++
++    GLuint texture, program;
++    /* What the program was made for */
++    int transfer, taps_x, taps_y;
++    GLint crop, edge, to_rgb, offset, gamut, peak;
++
++    int native_fence;
++    PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC get_client_buffer;
++    PFNEGLCREATEIMAGEKHRPROC create_image;
++    PFNEGLDESTROYIMAGEKHRPROC destroy_image;
++    PFNEGLPRESENTATIONTIMEANDROIDPROC presentation_time;
++    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target_texture;
++    PFNEGLCREATESYNCKHRPROC create_sync;
++    PFNEGLDESTROYSYNCKHRPROC destroy_sync;
++    PFNEGLDUPNATIVEFENCEFDANDROIDPROC dup_fence;
++};
++
++static const char vertex_shader[] =
++    "#version 300 es\n"
++    "out vec2 pos;\n"
++    "void main() {\n"
++    "    vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
++    "    pos = vec2(p.x, 1.0 - p.y);\n"
++    "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
++    "}\n";
++
++/* Samples Y'CbCr as it is in the buffer: what drivers make of it when they convert it themselves varies.
++ * The tone mapping is the one of vf_tonemap_lut. */
++static const char fragment_shader[] =
++    "#version 300 es\n"
++    "#extension GL_OES_EGL_image_external_essl3 : require\n"
++    "#extension GL_EXT_YUV_target : require\n"
++    "#define TRANSFER %d\n"
++    "#define TAPS_X %d\n"
++    "#define TAPS_Y %d\n"
++    "precision highp float;\n"
++    "uniform highp __samplerExternal2DY2YEXT tex;\n"
++    "uniform vec4 crop, edge;\n"
++    "uniform mat3 to_rgb, gamut;\n"
++    "uniform vec3 offset;\n"
++    "uniform float peak;\n"
++    "in vec2 pos;\n"
++    "out vec4 color;\n"
++    "float hable(float x) {\n"
++    "    return (x * (x * 0.15 + 0.05) + 0.004) / (x * (x * 0.15 + 0.5) + 0.06) - 0.02 / 0.3;\n"
++    "}\n"
++    "void main() {\n"
++    "    vec2 dx = dFdx(pos), dy = dFdy(pos);\n"
++    "    vec3 c = vec3(0.0);\n"
++    "    for (int y = 0; y < TAPS_Y; y++)\n"
++    "        for (int x = 0; x < TAPS_X; x++) {\n"
++    "            vec2 p = pos + dx * ((float(x) + 0.5) / float(TAPS_X) - 0.5) + dy * ((float(y) + 0.5) / float(TAPS_Y) - 0.5);\n"
++    "            c += texture(tex, clamp(crop.xy + p * crop.zw, edge.xy, edge.zw)).xyz;\n"
++    "        }\n"
++    "    c = to_rgb * (c / float(TAPS_X * TAPS_Y) - offset);\n"
++    "#if TRANSFER == 1\n" /* SDR with other primaries */
++    "    c = gamut * pow(max(c, 0.0), vec3(2.4));\n"
++    "    c = pow(max(c, 0.0), vec3(1.0 / 2.4));\n"
++    "#elif TRANSFER >= 2\n"
++    "#if TRANSFER == 2\n" /* PQ */
++    "    vec3 p = pow(max(c, 0.0), vec3(1.0 / 78.84375));\n"
++    "    c = 100.0 * pow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), vec3(1.0 / 0.1593017578125));\n"
++    "#else\n" /* HLG */
++    "    c = max(c, 0.0);\n"
++    "    c = mix(c * c / 3.0, (exp((c - 0.55991073) / 0.17883277) + 0.28466892) / 12.0, step(0.5, c));\n"
++    "    c *= 10.0 * pow(max(dot(c, vec3(0.2627, 0.6780, 0.0593)), 1e-12), 0.2);\n"
++    "#endif\n"
++    "    c = gamut * c;\n"
++    "    float sig = max(max(c.r, max(c.g, c.b)), 1e-6);\n"
++    "    c = pow(max(c * (hable(sig) / hable(peak) / sig), 0.0), vec3(1.0 / 2.4));\n"
++    "#endif\n"
++    "    color = vec4(c, 1.0);\n"
++    "}\n";
++
++/* Android calls the listener from a queue of its own, up to the end of the reader and so even after the encoder is
++ * closed. Hence it touches nothing that belongs to one. */
++static pthread_mutex_t image_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t image_cond = PTHREAD_COND_INITIALIZER;
++static unsigned images_seen;
++
++static void on_image(void *opaque, AImageReader *reader)
++{
++    pthread_mutex_lock(&image_lock);
++    images_seen++;
++    pthread_cond_broadcast(&image_cond);
++    pthread_mutex_unlock(&image_lock);
++}
++
++static int wait_for_image(AImageReader *reader, void *log_ctx, AImage **image)
++{
++    struct timespec until;
++    int timeout = 0;
++
++    clock_gettime(CLOCK_MONOTONIC, &until);
++    until.tv_sec += IMAGE_TIMEOUT_S;
++    for (;;) {
++        media_status_t status;
++        unsigned seen;
++
++        pthread_mutex_lock(&image_lock);
++        seen = images_seen;
++        pthread_mutex_unlock(&image_lock);
++
++        status = AImageReader_acquireNextImage(reader, image);
++        if (status == AMEDIA_OK)
++            return 0;
++        if (status != AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE) {
++            av_log(log_ctx, AV_LOG_ERROR, "No image from the decoder: %d\n", status);
++            return AVERROR_EXTERNAL;
++        }
++        if (timeout) {
++            av_log(log_ctx, AV_LOG_ERROR, "The decoder did not draw the frame\n");
++            return AVERROR(ETIMEDOUT);
++        }
++
++        pthread_mutex_lock(&image_lock);
++        while (seen == images_seen && !timeout)
++            timeout = pthread_cond_timedwait_monotonic_np(&image_cond, &image_lock, &until);
++        pthread_mutex_unlock(&image_lock);
++    }
++}
++
++static GLuint compile(void *log_ctx, GLenum type, const char *source)
++{
++    GLuint shader = glCreateShader(type);
++    GLint ok = 0;
++
++    glShaderSource(shader, 1, &source, NULL);
++    glCompileShader(shader);
++    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char msg[512] = "";
++        glGetShaderInfoLog(shader, sizeof(msg), NULL, msg);
++        av_log(log_ctx, AV_LOG_ERROR, "OpenGL ES shader: %s\n", msg);
++        glDeleteShader(shader);
++        return 0;
++    }
++    return shader;
++}
++
++static int make_program(FFMediaCodecGL *gl, void *log_ctx, int transfer, int taps_x, int taps_y)
++{
++    char source[sizeof(fragment_shader) + 32];
++    GLuint vertex, fragment;
++    GLint ok = 0;
++
++    if (gl->program && gl->transfer == transfer && gl->taps_x == taps_x && gl->taps_y == taps_y)
++        return 0;
++
++    glDeleteProgram(gl->program);
++    gl->program = 0;
++    snprintf(source, sizeof(source), fragment_shader, transfer, taps_x, taps_y);
++    vertex   = compile(log_ctx, GL_VERTEX_SHADER, vertex_shader);
++    fragment = compile(log_ctx, GL_FRAGMENT_SHADER, source);
++    if (vertex && fragment) {
++        gl->program = glCreateProgram();
++        glAttachShader(gl->program, vertex);
++        glAttachShader(gl->program, fragment);
++        glLinkProgram(gl->program);
++        glGetProgramiv(gl->program, GL_LINK_STATUS, &ok);
++    }
++    glDeleteShader(vertex);
++    glDeleteShader(fragment);
++    if (!ok) {
++        av_log(log_ctx, AV_LOG_ERROR, "Could not make the OpenGL ES program\n");
++        glDeleteProgram(gl->program);
++        gl->program = 0;
++        return AVERROR_EXTERNAL;
++    }
++    gl->transfer = transfer;
++    gl->taps_x   = taps_x;
++    gl->taps_y   = taps_y;
++    gl->crop     = glGetUniformLocation(gl->program, "crop");
++    gl->edge     = glGetUniformLocation(gl->program, "edge");
++    gl->to_rgb   = glGetUniformLocation(gl->program, "to_rgb");
++    gl->offset   = glGetUniformLocation(gl->program, "offset");
++    gl->gamut    = glGetUniformLocation(gl->program, "gamut");
++    gl->peak     = glGetUniformLocation(gl->program, "peak");
++    return 0;
++}
++
++static int egl_error(void *log_ctx, const char *what)
++{
++    av_log(log_ctx, AV_LOG_ERROR, "%s failed: 0x%x\n", what, eglGetError());
++    return AVERROR_EXTERNAL;
++}
++
++static int init(FFMediaCodecGL *gl, void *log_ctx, const AVMediaCodecDeviceContext *dev)
++{
++    static const EGLint config_attr[] = {
++        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
++        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_RECORDABLE_ANDROID, EGL_TRUE, EGL_NONE
++    };
++    static const EGLint context_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
++    AImageReader_ImageListener listener = { .onImageAvailable = on_image };
++    const char *egl_ext, *gl_ext;
++    EGLConfig config;
++    EGLint n = 0;
++
++    gl->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++    if (!eglInitialize(gl->display, NULL, NULL)) {
++        gl->display = EGL_NO_DISPLAY;
++        return egl_error(log_ctx, "eglInitialize");
++    }
++    if (!eglChooseConfig(gl->display, config_attr, &config, 1, &n) || !n)
++        return egl_error(log_ctx, "eglChooseConfig");
++    gl->context = eglCreateContext(gl->display, config, EGL_NO_CONTEXT, context_attr);
++    if (gl->context == EGL_NO_CONTEXT)
++        return egl_error(log_ctx, "eglCreateContext");
++    gl->surface = eglCreateWindowSurface(gl->display, config, dev->native_window, NULL);
++    if (gl->surface == EGL_NO_SURFACE)
++        return egl_error(log_ctx, "eglCreateWindowSurface");
++    if (!eglMakeCurrent(gl->display, gl->surface, gl->surface, gl->context))
++        return egl_error(log_ctx, "eglMakeCurrent");
++    eglQuerySurface(gl->display, gl->surface, EGL_WIDTH, &gl->width);
++    eglQuerySurface(gl->display, gl->surface, EGL_HEIGHT, &gl->height);
++
++    egl_ext = eglQueryString(gl->display, EGL_EXTENSIONS);
++    gl_ext  = (const char *)glGetString(GL_EXTENSIONS);
++    if (!gl_ext || !strstr(gl_ext, "GL_EXT_YUV_target")) {
++        av_log(log_ctx, AV_LOG_ERROR, "The GPU does not support GL_EXT_YUV_target\n");
++        return AVERROR(ENOSYS);
++    }
++    gl->get_client_buffer    = (void *)eglGetProcAddress("eglGetNativeClientBufferANDROID");
++    gl->create_image         = (void *)eglGetProcAddress("eglCreateImageKHR");
++    gl->destroy_image        = (void *)eglGetProcAddress("eglDestroyImageKHR");
++    gl->presentation_time    = (void *)eglGetProcAddress("eglPresentationTimeANDROID");
++    gl->image_target_texture = (void *)eglGetProcAddress("glEGLImageTargetTexture2DOES");
++    if (!gl->get_client_buffer || !gl->create_image || !gl->destroy_image ||
++        !gl->presentation_time || !gl->image_target_texture) {
++        av_log(log_ctx, AV_LOG_ERROR, "EGL lacks a function needed\n");
++        return AVERROR(ENOSYS);
++    }
++    gl->create_sync  = (void *)eglGetProcAddress("eglCreateSyncKHR");
++    gl->destroy_sync = (void *)eglGetProcAddress("eglDestroySyncKHR");
++    gl->dup_fence    = (void *)eglGetProcAddress("eglDupNativeFenceFDANDROID");
++    gl->native_fence = egl_ext && strstr(egl_ext, "EGL_ANDROID_native_fence_sync") &&
++                       gl->create_sync && gl->destroy_sync && gl->dup_fence;
++
++    glGenTextures(1, &gl->texture);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl->texture);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glViewport(0, 0, gl->width, gl->height);
++
++    if (AImageReader_setImageListener(dev->image_reader, &listener) != AMEDIA_OK)
++        return AVERROR_EXTERNAL;
++    gl->reader = dev->image_reader;
++    av_log(log_ctx, AV_LOG_VERBOSE, "Drawing %dx%d with %s\n", gl->width, gl->height, glGetString(GL_RENDERER));
++    return 0;
++}
++
++static int draw(FFMediaCodecGL *gl, void *log_ctx, const AVMediaCodecFramesContext *frames, AImage *image, int64_t pts_ns)
++{
++    static const EGLint image_attr[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
++    AHardwareBuffer *buffer = NULL;
++    AHardwareBuffer_Desc desc;
++    AImageCropRect crop = { 0 };
++    EGLImageKHR egl_image;
++    int cw, ch, ret;
++    GLenum err;
++
++    if (AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer)
++        return AVERROR_EXTERNAL;
++    AHardwareBuffer_describe(buffer, &desc);
++    /* Buffers hold whole blocks: 1920x1088 for 1920x1080 */
++    AImage_getCropRect(image, &crop);
++    cw = crop.right - crop.left;
++    ch = crop.bottom - crop.top;
++    if (cw <= 0 || ch <= 0) {
++        crop.left = crop.top = 0;
++        cw = desc.width;
++        ch = desc.height;
++    }
++
++    /* Sampling is linear, so these cover every pixel of the source */
++    ret = make_program(gl, log_ctx, frames->transfer, av_clip((cw + gl->width - 1) / gl->width, 1, 8),
++                       av_clip((ch + gl->height - 1) / gl->height, 1, 8));
++    if (ret < 0)
++        return ret;
++
++    egl_image = gl->create_image(gl->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
++                                 gl->get_client_buffer(buffer), image_attr);
++    if (egl_image == EGL_NO_IMAGE_KHR)
++        return egl_error(log_ctx, "eglCreateImageKHR");
++    gl->image_target_texture(GL_TEXTURE_EXTERNAL_OES, egl_image);
++
++    glUseProgram(gl->program);
++    glUniform4f(gl->crop, crop.left / (float)desc.width, crop.top / (float)desc.height,
++                cw / (float)desc.width, ch / (float)desc.height);
++    glUniform4f(gl->edge, (crop.left + 0.5f) / desc.width, (crop.top + 0.5f) / desc.height,
++                (crop.left + cw - 0.5f) / desc.width, (crop.top + ch - 0.5f) / desc.height);
++    glUniform3fv(gl->offset, 1, frames->yuv_offset);
++    glUniformMatrix3fv(gl->to_rgb, 1, GL_TRUE, frames->yuv_to_rgb);
++    glUniformMatrix3fv(gl->gamut, 1, GL_TRUE, frames->gamut);
++    glUniform1f(gl->peak, frames->peak);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    err = glGetError();
++    gl->destroy_image(gl->display, egl_image);
++    if (err != GL_NO_ERROR) {
++        av_log(log_ctx, AV_LOG_ERROR, "OpenGL ES error 0x%x\n", err);
++        return AVERROR_EXTERNAL;
++    }
++
++    gl->presentation_time(gl->display, gl->surface, pts_ns);
++    if (!eglSwapBuffers(gl->display, gl->surface))
++        return egl_error(log_ctx, "eglSwapBuffers");
++    return 0;
++}
++
++/* The decoder may draw into the buffer again once the GPU has read it */
++static void release_image(FFMediaCodecGL *gl, AImage *image)
++{
++    if (gl->native_fence) {
++        EGLSyncKHR sync = gl->create_sync(gl->display, EGL_SYNC_NATIVE_FENCE_ANDROID, NULL);
++        int fd = -1;
++        if (sync != EGL_NO_SYNC_KHR) {
++            glFlush();
++            fd = gl->dup_fence(gl->display, sync);
++            gl->destroy_sync(gl->display, sync);
++        }
++        if (fd >= 0) {
++            AImage_deleteAsync(image, fd);
++            return;
++        }
++    }
++    glFinish();
++    AImage_delete(image);
++}
++
++int ff_mediacodec_gl_render(FFMediaCodecGL **pgl, void *log_ctx, const AVMediaCodecDeviceContext *dev,
++                            const AVMediaCodecFramesContext *frames, AVMediaCodecBuffer *buffer, int64_t pts_ns)
++{
++    FFMediaCodecGL *gl = *pgl;
++    AImage *image = NULL;
++    int ret;
++
++    if (!gl) {
++        gl = *pgl = av_mallocz(sizeof(*gl));
++        if (!gl)
++            return AVERROR(ENOMEM);
++        gl->display = EGL_NO_DISPLAY;
++        gl->context = EGL_NO_CONTEXT;
++        gl->surface = EGL_NO_SURFACE;
++        ret = init(gl, log_ctx, dev);
++        if (ret < 0)
++            goto end;
++    } else if (!eglMakeCurrent(gl->display, gl->surface, gl->surface, gl->context)) {
++        return egl_error(log_ctx, "eglMakeCurrent");
++    }
++
++    ret = av_mediacodec_render_buffer_at_time(buffer, pts_ns);
++    if (ret < 0)
++        goto end;
++    ret = wait_for_image(gl->reader, log_ctx, &image);
++    if (ret < 0)
++        goto end;
++    ret = draw(gl, log_ctx, frames, image, pts_ns);
++    release_image(gl, image);
++
++end:
++    /* The encoder can be closed by another thread, which could not use a context that is current here */
++    if (gl->display != EGL_NO_DISPLAY)
++        eglMakeCurrent(gl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    return ret;
++}
++
++void ff_mediacodec_gl_free(FFMediaCodecGL **pgl)
++{
++    FFMediaCodecGL *gl = *pgl;
++
++    if (!gl)
++        return;
++    if (gl->reader)
++        AImageReader_setImageListener(gl->reader, NULL);
++    /* The context takes the texture and the program with it */
++    if (gl->surface != EGL_NO_SURFACE)
++        eglDestroySurface(gl->display, gl->surface);
++    if (gl->context != EGL_NO_CONTEXT)
++        eglDestroyContext(gl->display, gl->context);
++    av_freep(pgl);
++}
+--- /dev/null
++++ b/libavcodec/mediacodec_gl.h
+@@ -0,0 +1,41 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#ifndef AVCODEC_MEDIACODEC_GL_H
++#define AVCODEC_MEDIACODEC_GL_H
++
++#include <stdint.h>
++
++#include "libavutil/hwcontext_mediacodec.h"
++
++#include "mediacodec.h"
++
++typedef struct FFMediaCodecGL FFMediaCodecGL;
++
++/**
++ * Renders a decoded buffer into the image reader of the device, and from there with
++ * OpenGL ES into the input surface of an encoder.
++ *
++ * @param gl created on the first call
++ */
++int ff_mediacodec_gl_render(FFMediaCodecGL **gl, void *log_ctx, const AVMediaCodecDeviceContext *dev,
++                            const AVMediaCodecFramesContext *frames, AVMediaCodecBuffer *buffer, int64_t pts_ns);
++
++void ff_mediacodec_gl_free(FFMediaCodecGL **gl);
++
++#endif /* AVCODEC_MEDIACODEC_GL_H */
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -23,6 +23,8 @@
+ #include <string.h>
+ #include <sys/types.h>
+ 
++#include <media/NdkImageReader.h>
++
+ #include "libavutil/avassert.h"
+ #include "libavutil/common.h"
+ #include "libavutil/hwcontext_mediacodec.h"
+@@ -871,7 +873,11 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+             if (device_ctx->type == AV_HWDEVICE_TYPE_MEDIACODEC) {
+                 if (device_ctx->hwctx) {
+                     AVMediaCodecDeviceContext *mediacodec_ctx = (AVMediaCodecDeviceContext *)device_ctx->hwctx;
+-                    s->surface = ff_mediacodec_surface_ref(mediacodec_ctx->surface, mediacodec_ctx->native_window, avctx);
++                    ANativeWindow *window = mediacodec_ctx->native_window;
++                    if (mediacodec_ctx->image_reader &&
++                        AImageReader_getWindow(mediacodec_ctx->image_reader, &window) != AMEDIA_OK)
++                        return AVERROR_EXTERNAL;
++                    s->surface = ff_mediacodec_surface_ref(mediacodec_ctx->surface, window, avctx);
+                     av_log(avctx, AV_LOG_INFO, "Using surface %p\n", s->surface);
+                 }
+             }
+--- a/libavcodec/mediacodecenc.c
++++ b/libavcodec/mediacodecenc.c
+@@ -38,6 +38,7 @@
+ #include "hwconfig.h"
+ #include "jni.h"
+ #include "mediacodec.h"
++#include "mediacodec_gl.h"
+ #include "mediacodec_wrapper.h"
+ #include "mediacodecdec_common.h"
+ #include "profiles.h"
+@@ -67,6 +68,7 @@ typedef struct MediaCodecEncContext {
+     int use_ndk_codec;
+     const char *name;
+     FFANativeWindow *window;
++    FFMediaCodecGL *gl;
+ 
+     int fps;
+     int width;
+@@ -818,10 +820,27 @@ static int mediacodec_send(AVCodecContext *avctx,
+ 
+         /* The surface hands the time of rendering to the encoder. It has to be the pts
+          * of the frame: the one the decoder knows misses what was changed since */
+-        if (frame->data[3])
+-            return av_mediacodec_render_buffer_at_time((AVMediaCodecBuffer *)frame->data[3],
+-                                                       av_rescale_q(frame->pts, avctx->time_base,
+-                                                                    (AVRational){ 1, 1000000000 }));
++        if (frame->data[3]) {
++            AVMediaCodecBuffer *buffer = (AVMediaCodecBuffer *)frame->data[3];
++            const int64_t pts_ns = av_rescale_q(frame->pts, avctx->time_base, (AVRational){ 1, 1000000000 });
++            const AVHWFramesContext *frames = frame->hw_frames_ctx ? (AVHWFramesContext *)frame->hw_frames_ctx->data : NULL;
++
++            /* The fps filter repeats frames to fill gaps, but a buffer can be drawn only once. Without the
++             * copies, the frame before stays on screen, which looks the same */
++            if (atomic_load(&buffer->released))
++                return 0;
++            if (frames && frames->device_ctx->type == AV_HWDEVICE_TYPE_MEDIACODEC) {
++                const AVMediaCodecDeviceContext *dev = frames->device_ctx->hwctx;
++                const AVMediaCodecFramesContext *conversion = frames->hwctx;
++                if (conversion->convert)
++                    return ff_mediacodec_gl_render(&s->gl, avctx, dev, conversion, buffer, pts_ns);
++                if (dev->image_reader) {
++                    av_log(avctx, AV_LOG_ERROR, "Devices with gl=1 need the scale_mediacodec filter\n");
++                    return AVERROR(EINVAL);
++                }
++            }
++            return av_mediacodec_render_buffer_at_time(buffer, pts_ns);
++        }
+         return 0;
+     }
+ 
+@@ -1006,6 +1025,7 @@ bailout:
+ static av_cold int mediacodec_close(AVCodecContext *avctx)
+ {
+     MediaCodecEncContext *s = avctx->priv_data;
++    ff_mediacodec_gl_free(&s->gl);
+     if (s->codec) {
+         ff_AMediaCodec_stop(s->codec);
+         ff_AMediaCodec_delete(s->codec);
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -481,6 +481,7 @@ OBJS-$(CONFIG_SCALE_CUDA_FILTER)             += vf_scale_cuda.o scale_eval.o sca
+                                                 vf_scale_cuda.ptx.o cuda/load_helper.o
+ OBJS-$(CONFIG_SCALE_QSV_FILTER)              += vf_vpp_qsv.o
+ OBJS-$(CONFIG_SCALE_VAAPI_FILTER)            += vf_scale_vaapi.o scale_eval.o vaapi_vpp.o
++OBJS-$(CONFIG_SCALE_MEDIACODEC_FILTER)       += vf_scale_mediacodec.o scale_eval.o colorspace.o
+ OBJS-$(CONFIG_SCALE_VT_FILTER)               += vf_scale_vt.o scale_eval.o
+ OBJS-$(CONFIG_SCALE_VULKAN_FILTER)           += vf_scale_vulkan.o vulkan.o vulkan_filter.o
+ OBJS-$(CONFIG_SCALE2REF_FILTER)              += vf_scale.o scale_eval.o framesync.o
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -453,6 +453,7 @@ extern const FFFilter ff_vf_scale_d3d11;
+ extern const FFFilter ff_vf_scale_d3d12;
+ extern const FFFilter ff_vf_scale_qsv;
+ extern const FFFilter ff_vf_scale_vaapi;
++extern const FFFilter ff_vf_scale_mediacodec;
+ extern const FFFilter ff_vf_scale_vt;
+ extern const FFFilter ff_vf_scale_vulkan;
+ extern const FFFilter ff_vf_scale2ref;
+--- /dev/null
++++ b/libavfilter/vf_scale_mediacodec.c
+@@ -0,0 +1,291 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * Scales frames of MediaCodec decoders on the GPU and turns them into SDR in the colors of HD (BT.709) or SD video.
++ * PQ and HLG are tone mapped.
++ *
++ * This filter only works out what to do. The drawing happens when the frame gets to a MediaCodec encoder
++ * (libavcodec/mediacodec_gl.c), so nothing but an encoder can follow, or filters that leave the pixels alone.
++ *
++ * The encoder gets RGB and converts it to Y'CbCr itself. Some do that the way of BT.601 whatever they are told, among
++ * them those of Qualcomm. For these there is out=smpte170m: the picture is right as long as the tags say what was done.
++ */
++
++#include <float.h>
++#include <string.h>
++
++#include "libavutil/csp.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/hwcontext_mediacodec.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++
++#include "avfilter.h"
++#include "colorspace.h"
++#include "filters.h"
++#include "formats.h"
++#include "scale_eval.h"
++#include "video.h"
++
++typedef struct ScaleMediaCodecContext {
++    const AVClass *class;
++    char *w_expr, *h_expr;
++    int out; ///< enum AVColorSpace
++    double peak;
++
++    AVBufferRef *frames;
++    /* What frames was made for */
++    enum AVColorSpace space;
++    enum AVColorPrimaries primaries;
++    enum AVColorTransferCharacteristic trc;
++    enum AVColorRange range;
++    double signal_peak;
++} ScaleMediaCodecContext;
++
++static const enum AVFrameSideDataType hdr_side_data[] = {
++    AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL,
++    AV_FRAME_DATA_DYNAMIC_HDR_PLUS, AV_FRAME_DATA_DYNAMIC_HDR_VIVID,
++    AV_FRAME_DATA_DOVI_RPU_BUFFER, AV_FRAME_DATA_DOVI_METADATA,
++    AV_FRAME_DATA_AMBIENT_VIEWING_ENVIRONMENT,
++};
++
++static AVBufferRef *make_frames(AVFilterContext *ctx)
++{
++    AVFilterLink *outlink = ctx->outputs[0];
++    AVHWFramesContext *in = (AVHWFramesContext *)ff_filter_link(ctx->inputs[0])->hw_frames_ctx->data, *out;
++    AVBufferRef *ref = av_hwframe_ctx_alloc(in->device_ref);
++
++    if (!ref)
++        return NULL;
++    out = (AVHWFramesContext *)ref->data;
++    out->format    = AV_PIX_FMT_MEDIACODEC;
++    out->sw_format = AV_PIX_FMT_YUV420P;
++    out->width     = outlink->w;
++    out->height    = outlink->h;
++    if (av_hwframe_ctx_init(ref) < 0)
++        av_buffer_unref(&ref);
++    return ref;
++}
++
++static enum AVColorPrimaries out_primaries(const ScaleMediaCodecContext *s)
++{
++    return s->out == AVCOL_SPC_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_SMPTE170M;
++}
++
++static int set_conversion(AVFilterContext *ctx, AVMediaCodecFramesContext *f)
++{
++    ScaleMediaCodecContext *s = ctx->priv;
++    const AVLumaCoefficients *luma = av_csp_luma_coeffs_from_avcsp(s->space);
++    const AVColorPrimariesDesc *from = av_csp_primaries_desc_from_id(s->primaries);
++    const AVColorPrimariesDesc *to   = av_csp_primaries_desc_from_id(out_primaries(s));
++    const int full = s->range == AVCOL_RANGE_JPEG;
++    double rgb2yuv[3][3], yuv2rgb[3][3], rgb2xyz[3][3], xyz2rgb[3][3], gamut[3][3];
++
++    if (!luma || !from) {
++        av_log(ctx, AV_LOG_ERROR, "Unsupported colors: %s / %s\n",
++               av_color_space_name(s->space), av_color_primaries_name(s->primaries));
++        return AVERROR(EINVAL);
++    }
++
++    ff_fill_rgb2yuv_table(luma, rgb2yuv);
++    ff_matrix_invert_3x3(rgb2yuv, yuv2rgb);
++    ff_fill_rgb2xyz_table(&from->prim, &from->wp, rgb2xyz);
++    ff_fill_rgb2xyz_table(&to->prim, &to->wp, xyz2rgb);
++    ff_matrix_invert_3x3(xyz2rgb, xyz2rgb);
++    ff_matrix_mul_3x3(gamut, rgb2xyz, xyz2rgb);
++
++    /* The GPU gives codes as fractions of the largest one. The difference between 255 / 256 and 1023 / 1024 is less than
++     * half a step of 8 bits */
++    f->yuv_offset[0] = full ? 0 : 16 / 255.0;
++    f->yuv_offset[1] = f->yuv_offset[2] = 128 / 255.0;
++    for (int i = 0; i < 3; i++)
++        for (int j = 0; j < 3; j++) {
++            f->yuv_to_rgb[3 * i + j] = yuv2rgb[i][j] * (full ? 1 : 255 / (j ? 224.0 : 219.0));
++            f->gamut[3 * i + j]      = gamut[i][j];
++        }
++    f->transfer = s->trc == AVCOL_TRC_SMPTE2084 ? 2 : s->trc == AVCOL_TRC_ARIB_STD_B67 ? 3 : s->primaries != out_primaries(s);
++    f->peak     = s->signal_peak;
++    f->convert  = 1;
++    return 0;
++}
++
++static int filter_frame(AVFilterLink *inlink, AVFrame *in)
++{
++    AVFilterContext *ctx = inlink->dst;
++    ScaleMediaCodecContext *s = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
++    const int hdr = in->color_trc == AVCOL_TRC_SMPTE2084 || in->color_trc == AVCOL_TRC_ARIB_STD_B67;
++    enum AVColorSpace space = in->colorspace != AVCOL_SPC_UNSPECIFIED ? in->colorspace : AVCOL_SPC_BT709;
++    enum AVColorPrimaries primaries = in->color_primaries != AVCOL_PRI_UNSPECIFIED ? in->color_primaries : AVCOL_PRI_BT709;
++    double peak = s->peak;
++    int ret;
++
++    if (hdr && !peak) {
++        /* Not every frame repeats the metadata */
++        if (s->signal_peak && !av_frame_get_side_data(in, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL) &&
++                              !av_frame_get_side_data(in, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)) {
++            peak = s->signal_peak;
++        } else {
++            /* As in vf_tonemap_lut: 1000 cd/m2 for PQ without metadata, instead of 10000 */
++            const enum AVColorTransferCharacteristic trc = in->color_trc;
++            in->color_trc = AVCOL_TRC_LINEAR;
++            peak = ff_determine_signal_peak(in);
++            in->color_trc = trc;
++        }
++    }
++
++    if (!s->frames || s->space != space || s->primaries != primaries || s->trc != in->color_trc ||
++        s->range != in->color_range || s->signal_peak != peak) {
++        av_buffer_unref(&s->frames);
++        s->space       = space;
++        s->primaries   = primaries;
++        s->trc         = in->color_trc;
++        s->range       = in->color_range;
++        s->signal_peak = peak;
++        /* Frames made before keep the old one */
++        s->frames = make_frames(ctx);
++        if (!s->frames) {
++            ret = AVERROR(ENOMEM);
++            goto fail;
++        }
++        ret = set_conversion(ctx, ((AVHWFramesContext *)s->frames->data)->hwctx);
++        if (ret < 0) {
++            av_buffer_unref(&s->frames);
++            goto fail;
++        }
++    }
++
++    ret = av_buffer_replace(&in->hw_frames_ctx, s->frames);
++    if (ret < 0)
++        goto fail;
++    in->width               = outlink->w;
++    in->height              = outlink->h;
++    in->sample_aspect_ratio = outlink->sample_aspect_ratio;
++    in->color_range         = AVCOL_RANGE_MPEG;
++    in->colorspace          = s->out;
++    in->color_primaries     = out_primaries(s);
++    in->color_trc           = AVCOL_TRC_BT709; /* that of BT.601 is the same */
++    for (int i = 0; i < FF_ARRAY_ELEMS(hdr_side_data); i++)
++        av_frame_remove_side_data(in, hdr_side_data[i]);
++    return ff_filter_frame(outlink, in);
++
++fail:
++    av_frame_free(&in);
++    return ret;
++}
++
++static int config_output(AVFilterLink *outlink)
++{
++    AVFilterContext *ctx = outlink->src;
++    AVFilterLink *inlink = ctx->inputs[0];
++    ScaleMediaCodecContext *s = ctx->priv;
++    FilterLink *inl = ff_filter_link(inlink), *outl = ff_filter_link(outlink);
++    AVHWFramesContext *frames = inl->hw_frames_ctx ? (AVHWFramesContext *)inl->hw_frames_ctx->data : NULL;
++    int ret;
++
++    if (s->out != AVCOL_SPC_BT709 && s->out != AVCOL_SPC_SMPTE170M)
++        return AVERROR(EINVAL);
++    if (!frames || !((AVMediaCodecDeviceContext *)frames->device_ctx->hwctx)->image_reader) {
++        av_log(ctx, AV_LOG_ERROR, "Needs frames from a decoder on a device made with -init_hw_device mediacodec=mc,gl=1\n");
++        return AVERROR(EINVAL);
++    }
++
++    ret = ff_scale_eval_dimensions(s, s->w_expr, s->h_expr, inlink, outlink, &outlink->w, &outlink->h);
++    if (ret < 0)
++        return ret;
++    ret = ff_scale_adjust_dimensions(inlink, &outlink->w, &outlink->h, SCALE_FORCE_OAR_DISABLE, 1, 1.0);
++    if (ret < 0)
++        return ret;
++    if (inlink->sample_aspect_ratio.num)
++        outlink->sample_aspect_ratio = av_mul_q((AVRational){ outlink->h * inlink->w, outlink->w * inlink->h },
++                                                inlink->sample_aspect_ratio);
++    for (int i = 0; i < FF_ARRAY_ELEMS(hdr_side_data); i++)
++        av_frame_side_data_remove(&outlink->side_data, &outlink->nb_side_data, hdr_side_data[i]);
++
++    av_buffer_unref(&outl->hw_frames_ctx);
++    outl->hw_frames_ctx = make_frames(ctx);
++    return outl->hw_frames_ctx ? 0 : AVERROR(ENOMEM);
++}
++
++static int query_formats(const AVFilterContext *ctx, AVFilterFormatsConfig **cfg_in, AVFilterFormatsConfig **cfg_out)
++{
++    static const enum AVPixelFormat fmts[] = { AV_PIX_FMT_MEDIACODEC, AV_PIX_FMT_NONE };
++    const ScaleMediaCodecContext *s = ctx->priv;
++    const int out_spaces[] = { s->out, -1 };
++    static const int out_ranges[] = { AVCOL_RANGE_MPEG, -1 };
++    int ret;
++
++    if ((ret = ff_formats_ref(ff_make_pixel_format_list(fmts), &cfg_in[0]->formats)) < 0 ||
++        (ret = ff_formats_ref(ff_make_pixel_format_list(fmts), &cfg_out[0]->formats)) < 0 ||
++        (ret = ff_formats_ref(ff_all_color_spaces(), &cfg_in[0]->color_spaces)) < 0 ||
++        (ret = ff_formats_ref(ff_make_format_list(out_spaces), &cfg_out[0]->color_spaces)) < 0 ||
++        (ret = ff_formats_ref(ff_all_color_ranges(), &cfg_in[0]->color_ranges)) < 0 ||
++        (ret = ff_formats_ref(ff_make_format_list(out_ranges), &cfg_out[0]->color_ranges)) < 0)
++        return ret;
++    return 0;
++}
++
++static av_cold void uninit(AVFilterContext *ctx)
++{
++    ScaleMediaCodecContext *s = ctx->priv;
++    av_buffer_unref(&s->frames);
++}
++
++#define OFFSET(x) offsetof(ScaleMediaCodecContext, x)
++#define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_FILTERING_PARAM
++static const AVOption scale_mediacodec_options[] = {
++    { "w", "output width", OFFSET(w_expr), AV_OPT_TYPE_STRING, { .str = "iw" }, .flags = FLAGS },
++    { "h", "output height", OFFSET(h_expr), AV_OPT_TYPE_STRING, { .str = "ih" }, .flags = FLAGS },
++    { "out", "color space of the output", OFFSET(out), AV_OPT_TYPE_INT, { .i64 = AVCOL_SPC_BT709 }, 1, AVCOL_SPC_SMPTE170M, FLAGS, .unit = "out" },
++        { "bt709",     "HD video", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_SPC_BT709 },     .flags = FLAGS, .unit = "out" },
++        { "smpte170m", "SD video", 0, AV_OPT_TYPE_CONST, { .i64 = AVCOL_SPC_SMPTE170M }, .flags = FLAGS, .unit = "out" },
++    { "peak", "signal peak in units of 100 cd/m2 (0 = from the metadata)", OFFSET(peak), AV_OPT_TYPE_DOUBLE, { .dbl = 0 }, 0, DBL_MAX, FLAGS },
++    { NULL }
++};
++
++AVFILTER_DEFINE_CLASS(scale_mediacodec);
++
++static const AVFilterPad scale_mediacodec_inputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .filter_frame = filter_frame,
++    },
++};
++
++static const AVFilterPad scale_mediacodec_outputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .config_props = config_output,
++    },
++};
++
++const FFFilter ff_vf_scale_mediacodec = {
++    .p.name         = "scale_mediacodec",
++    .p.description  = NULL_IF_CONFIG_SMALL("Scale MediaCodec frames on the GPU and convert them to SDR."),
++    .p.priv_class   = &scale_mediacodec_class,
++    .priv_size      = sizeof(ScaleMediaCodecContext),
++    .uninit         = uninit,
++    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
++    FILTER_INPUTS(scale_mediacodec_inputs),
++    FILTER_OUTPUTS(scale_mediacodec_outputs),
++    FILTER_QUERY_FUNC2(query_formats),
++};
+--- a/libavutil/hwcontext_mediacodec.c
++++ b/libavutil/hwcontext_mediacodec.c
+@@ -20,6 +20,7 @@
+ 
+ #include <android/native_window.h>
+ #include <dlfcn.h>
++#include <media/NdkImageReader.h>
+ #include <media/NdkMediaCodec.h>
+ 
+ #include "buffer.h"
+@@ -33,6 +34,7 @@ typedef struct MediaCodecDeviceContext {
+ 
+     void *libmedia;
+     media_status_t (*create_surface)(ANativeWindow **surface);
++    int gl;
+ } MediaCodecDeviceContext;
+ 
+ 
+@@ -51,8 +53,13 @@ static int mc_device_create(AVHWDeviceContext *ctx, const char *device,
+     while ((entry = av_dict_iterate(opts, entry))) {
+         if (!strcmp(entry->key, "create_window"))
+             dev->create_window = atoi(entry->value);
++        else if (!strcmp(entry->key, "gl"))
++            s->gl = atoi(entry->value);
+     }
+ 
++    if (s->gl)
++        dev->create_window = 1;
++
+     av_log(ctx, AV_LOG_DEBUG, "%s createPersistentInputSurface\n",
+             dev->create_window ? "Enable" : "Disable");
+ 
+@@ -86,6 +93,16 @@ static int mc_device_init(AVHWDeviceContext *ctx)
+ 
+     s->create_surface(&native_window);
+     dev->native_window = native_window;
++
++    if (s->gl) {
++        /* Decoders set the size themselves. The images are enough for one being drawn, one waiting for the GPU and
++         * one coming in */
++        AImageReader *reader = NULL;
++        if (AImageReader_newWithUsage(1920, 1080, AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
++                                      4, &reader) != AMEDIA_OK)
++            return AVERROR_EXTERNAL;
++        dev->image_reader = reader;
++    }
+     return 0;
+ }
+ 
+@@ -93,6 +110,10 @@ static void mc_device_uninit(AVHWDeviceContext *ctx)
+ {
+     MediaCodecDeviceContext *s = ctx->hwctx;
+     AVMediaCodecDeviceContext *dev = ctx->hwctx;
++    if (s->gl && dev->image_reader) { /* one set by the user is not ours */
++        AImageReader_delete(dev->image_reader);
++        dev->image_reader = NULL;
++    }
+     if (!s->libmedia)
+         return;
+ 
+@@ -109,6 +130,7 @@ const HWContextType ff_hwcontext_type_mediacodec = {
+     .name                 = "mediacodec",
+ 
+     .device_hwctx_size    = sizeof(MediaCodecDeviceContext),
++    .frames_hwctx_size    = sizeof(AVMediaCodecFramesContext),
+ 
+     .device_create        = mc_device_create,
+     .device_init          = mc_device_init,
+--- a/libavutil/hwcontext_mediacodec.h
++++ b/libavutil/hwcontext_mediacodec.h
+@@ -56,6 +56,32 @@ typedef struct AVMediaCodecDeviceContext {
+      *   -init_hw_device mediacodec=mediacodec,create_window=1
+      */
+     int create_window;
++
++    /**
++     * AImageReader, created by the "gl" option of av_hwdevice_ctx_create().
++     *
++     * If set, decoders draw into it instead of native_window, and encoders draw
++     * from there into native_window with OpenGL ES. Needs scale_mediacodec.
++     */
++    void *image_reader;
+ } AVMediaCodecDeviceContext;
+ 
++/**
++ * What to do with the pixels, set by scale_mediacodec. The matrices are row by row.
++ *
++ * Allocated as AVHWFramesContext.hwctx
++ */
++typedef struct AVMediaCodecFramesContext {
++    /** Set if the frames go through OpenGL ES */
++    int convert;
++    float yuv_offset[3];
++    float yuv_to_rgb[9];
++    /** Primaries to those of the output, in linear light */
++    float gamut[9];
++    /** 0: leave the primaries alone, 1: SDR, 2: PQ, 3: HLG */
++    int transfer;
++    /** In units of 100 cd/m2 */
++    float peak;
++} AVMediaCodecFramesContext;
++
+ #endif /* AVUTIL_HWCONTEXT_MEDIACODEC_H */

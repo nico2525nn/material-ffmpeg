@@ -77,6 +77,7 @@ Applied in order to the freshly extracted source. Changing a patch re-extracts t
 | `0005-mediacodecenc-render-with-frame-pts.patch` | With a surface, the encoder used the timestamps of the source, ignoring `-ss` and frame rate handling |
 | `0006-add-tonemap_lut-filter.patch` | Adds the `tonemap_lut` filter: PQ / HLG in BT.2020 to 8-bit BT.709 through a 3D table, several times as fast as `zscale` + `tonemap` |
 | `0007-mediacodecdec-match-packet-props.patch` | Decoded frames took their flags and duration from the packet sent last, which is several frames ahead. In MP4 files with an edit list (cut without encoding), hidden frames were shown and visible ones dropped. They are now looked up by timestamp, with a small tolerance, because Qualcomm's decoder returns some slightly off. Packets without a timestamp (AVI, raw streams) all counted as time 0, so nearly every frame was dropped later; they get one for the way through the codec, and FFmpeg goes by the dts afterwards. Waiting for the first frame no longer keeps a core busy |
+| `0008-draw-mediacodec-frames-with-opengl-es.patch` | Adds the `scale_mediacodec` filter and the device option `gl=1`: frames go from a MediaCodec decoder to a MediaCodec encoder through OpenGL ES, which scales, tone maps and converts to 8-bit SDR. The encoder also skips frames the `fps` filter repeats, which failed before |
 
 ## Runtime settings (NativeEnvironment in `core/engine`)
 
