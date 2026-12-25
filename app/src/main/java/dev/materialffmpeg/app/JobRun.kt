@@ -13,176 +13,172 @@ import dev.materialffmpeg.engine.EngineRun
 import dev.materialffmpeg.engine.Tool
 import dev.materialffmpeg.preset.CommandBuilder
 import dev.materialffmpeg.preset.MediaInfo
-import dev.materialffmpeg.preset.OutputSettings
+import dev.materialffmpeg.preset.Problem
+import dev.materialffmpeg.preset.VideoCodec
 import dev.materialffmpeg.preset.VideoEncoder
 import dev.materialffmpeg.preset.VideoSettings
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The screen a job was started from */
-enum class JobKind { BUILDER, COMMAND }
-
-data class InputFile(val uri: Uri, val name: String, val size: Long)
-
-sealed interface JobState {
-    data object Idle : JobState
-
-    data class Running(
-        val kind: JobKind,
-        /** The encoder or program in use; null while preparing or saving */
-        val label: String?,
-        val hardware: Boolean,
-        /** 0..1, or null when unknown (indeterminate) */
-        val fraction: Float?,
-        val speed: Double,
-        val etaSec: Long?,
-        val stalled: Boolean,
-        /** The encode is done and the output is being copied to Downloads */
-        val saving: Boolean = false,
-    ) : JobState
-
-    data class Done(
-        val kind: JobKind,
-        val outputs: List<Uri>,
-        val mime: String,
-        val inputSize: Long,
-        val outputSize: Long,
-        val elapsedMs: Long,
-        val label: String,
-        /** The outputs belong together in a folder (HLS, DASH) and are useless one by one */
-        val isSet: Boolean = false,
-    ) : JobState
-
-    /** softwareRetry: the HW encoder may be to blame, so the same job can be offered with a SW encoder */
-    data class Failed(val kind: JobKind, val message: String, val softwareRetry: SettingsJob? = null) : JobState
-}
-
-/** A job of the main screen */
-data class SettingsJob(val input: InputFile, val info: MediaInfo, val settings: OutputSettings, val extraArgs: List<String>)
-
 /**
- * Runs the user's jobs one at a time and publishes their state. There is a single instance in the Application,
- * so jobs survive screen recreation. When a HW encoder fails, hangs or gives an empty output, that is reported with
- * an offer to retry on the SW encoder. Jobs pause the HW self-test while they run.
+ * One job, from preparing to the saved output. When a HW encoder fails, hangs or gives an empty output, that is reported
+ * with an offer to retry on the SW encoder.
  */
-class JobRunner(
+class JobRun(
     private val context: Context,
     private val engine: EngineClient,
-    val builder: CommandBuilder,
-    private val selfTest: HwSelfTest,
-    private val scope: CoroutineScope,
+    private val builder: CommandBuilder,
+    private val probe: suspend (Uri) -> MediaInfo,
+    private val request: JobRequest,
+    private val update: ((JobState.Running) -> JobState.Running) -> Unit,
+    private val log: (String) -> Unit,
 ) {
     private val store = MediaStoreOutput(context)
 
-    private val _state = MutableStateFlow<JobState>(JobState.Idle)
-    val state: StateFlow<JobState> = _state.asStateFlow()
-
-    /** Log of the latest job (for the command screen and failures) */
-    private val _log = MutableStateFlow<List<String>>(emptyList())
-    val log: StateFlow<List<String>> = _log.asStateFlow()
-
-    @Volatile private var cancelRequested = false
-    @Volatile private var run: EngineRun? = null
+    @Volatile var cancelRequested = false
+        private set
     @Volatile private var timedOut = false
+    @Volatile private var run: EngineRun? = null
+    @Volatile private var probing: Job? = null
+    private var pipeline: Pipeline? = null
 
     /** Outputs of the command mode until they are copied. Deleted after each job, so leftovers mean an interrupted one */
-    private val workDir = File(context.cacheDir, "job")
+    private val workDir = workDir(context)
 
-    /**
-     * Cleans up after a job that died with the app (crash, force stop). No job of this app can be running yet: the
-     * engine does not outlive the process that started it.
-     */
-    private val recovery = scope.launch(Dispatchers.IO) {
+    /** The result, Waiting when the time limit came before it began, or null when it was cancelled and nothing is left of it */
+    suspend fun execute(): JobState? = try {
+        when (request) {
+            is SettingsJob -> runSettings(request)
+            is CommandJob -> runCommand(request)
+        }
+    } finally {
+        workDir.deleteRecursively()
+    }
+
+    fun cancel() {
+        cancelRequested = true // first: execute() reads it after publishing its run, so one of the two sees the other
+        probing?.cancel()
+        run?.cancel()
+    }
+
+    /** Lets FFmpeg finish the file with what it has */
+    fun stopForTimeLimit() {
+        timedOut = true
+        probing?.cancel()
+        run?.cancel(TIME_LIMIT_GRACE_MS)
+    }
+
+    /** Null when stopped meanwhile */
+    private suspend fun infoOf(input: InputFile): MediaInfo? = coroutineScope {
+        val info = async { probe(input.uri) }
+        probing = info
+        if (cancelRequested || timedOut) info.cancel()
         try {
-            File(context.cacheDir, "cmd").deleteRecursively() // used until 0.2.1, which never emptied it
-            val interrupted = store.deletePending() > 0 || workDir.exists()
-            workDir.deleteRecursively()
-            if (interrupted) _state.compareAndSet(JobState.Idle, JobState.Failed(JobKind.BUILDER, context.getString(R.string.error_interrupted)))
-        } catch (e: Exception) {
-            Log.e(TAG, "could not clean up after the last run", e) // must not keep new jobs from starting
+            info.await()
+        } catch (e: CancellationException) {
+            ensureActive() // unless this job itself is cancelled
+            null
+        } finally {
+            probing = null
         }
     }
-    private var job: Job? = null
 
-    val busy get() = _state.value is JobState.Running
-
-    fun describe(uri: Uri): InputFile = store.describe(uri).let { (name, size) -> InputFile(uri, name, size) }
+    /** Nothing was done yet, so after a time limit the job just waits again */
+    private fun stopped() = if (cancelRequested) null else JobState.Waiting
 
     /**
      * Runs with the given settings. When the HW decoder may be the reason of a failure, the job runs again with the
      * SW one, which gives the same picture. The encoder is never replaced silently: Failed.softwareRetry offers the SW one.
      */
-    fun runSettings(request: SettingsJob) = launchJob(JobKind.BUILDER) {
+    private suspend fun runSettings(request: SettingsJob): JobState? {
         val started = SystemClock.elapsedRealtime()
-        runSettings(request, started, hardwareDecoding = true) ?: run {
-            _log.update { it + context.getString(R.string.log_software_decoding) }
-            runSettings(request, started, hardwareDecoding = false)!!
+        val info = request.info ?: infoOf(request.input) ?: return stopped()
+        val settings = if (request.info != null) request.settings else builder.adapt(request.settings, info, request.forSong)
+        val job = request.copy(info = info, settings = settings)
+        val plan = builder.build(settings, info, "", "", request.extraArgs)
+        if (plan.problems.isNotEmpty()) {
+            val hardware = plan.problems.any { it is Problem.NoHardwareEncoder || it is Problem.TenBitNeedsDirect }
+            return JobState.Failed(plan.problems.joinToString("\n", transform = context::textOf), if (hardware) job.withSoftwareEncoder(info) else null)
+        }
+        if (cancelRequested || timedOut) return stopped()
+        // The screen showed them only for the file the settings were made for
+        if (request.info == null) plan.notes.forEach { log(context.textOf(it)) }
+        return when (val first = attempt(job, info, started, hardwareDecoding = true)) {
+            Attempt.RetryInSoftware -> {
+                log(context.getString(R.string.log_software_decoding))
+                (attempt(job, info, started, hardwareDecoding = false) as Attempt.Ended).state
+            }
+            is Attempt.Ended -> first.state
         }
     }
 
-    /** Null when it failed and is worth trying again without the HW decoder */
-    private suspend fun runSettings(request: SettingsJob, started: Long, hardwareDecoding: Boolean): JobState? {
-        val (input, info, settings, extraArgs) = request
-        val spec = builder.build(settings, info, "", "", extraArgs).output
+    private sealed interface Attempt {
+        class Ended(val state: JobState?) : Attempt
+        /** It failed and is worth trying again without the HW decoder */
+        data object RetryInSoftware : Attempt
+    }
+
+    private suspend fun attempt(request: SettingsJob, info: MediaInfo, started: Long, hardwareDecoding: Boolean): Attempt {
+        val (input, _, settings, extraArgs) = request
+        val container = settings.container
         val encode = settings.video as? VideoSettings.Encode
         val custom = settings.video as? VideoSettings.Custom
-        val name = outputFileName(input.name, settings, spec.ext, spec.kind)
-        val outUri = store.create(name, spec.mime, spec.kind)
+        val name = outputFileName(input.name, settings, container.ext, container.kind)
+        val outUri = store.create(name, container.mime, container.kind)
         val built = builder.build(settings, info, input.uri.toString(), outUri.toString(), extraArgs, hardwareDecoding)
         val hardware = encode?.encoder?.hardware == true
         val decodes = built.decoding != CommandBuilder.Decoding.SOFTWARE
-        val expected = (settings.endUs ?: info.durationUs) - (settings.startUs ?: 0)
+        val end = settings.endUs?.let { if (info.durationUs > 0) minOf(it, info.durationUs) else it } ?: info.durationUs
+        val expected = (end - (settings.startUs ?: 0)).coerceAtLeast(0)
         val label = encode?.encoder?.ffName ?: custom?.encoder ?: "copy"
         val result = discardOnError(outUri, name) {
-            execute(JobKind.BUILDER, label, hardware, Tool.FFMPEG, built.args, expectedUs = expected, hardwareDecoder = decodes)
+            execute(label, hardware, Tool.FFMPEG, built.args, expectedUs = expected, hardwareDecoder = decodes)
         }
-        return when {
+        return Attempt.Ended(when {
             cancelRequested -> {
-                if (store.delete(outUri)) JobState.Idle
-                else JobState.Failed(JobKind.BUILDER, context.getString(R.string.error_partial_left, name))
+                if (store.delete(outUri)) null
+                else JobState.Failed(context.getString(R.string.error_partial_left, name))
             }
             result.partial -> {
                 discardOnError(outUri, name) { store.publish(outUri) }
-                JobState.Failed(JobKind.BUILDER, result.message)
+                JobState.Failed(result.message, partial = true)
             }
             result.succeeded -> {
                 discardOnError(outUri, name) { store.publish(outUri) }
-                JobState.Done(JobKind.BUILDER, listOf(outUri), spec.mime, input.size, store.describe(outUri).second,
-                    SystemClock.elapsedRealtime() - started, label)
+                JobState.Done(listOf(outUri), container.mime, input.size, store.describe(outUri).second, SystemClock.elapsedRealtime() - started, pipeline = pipeline)
             }
             else -> {
                 val deleted = store.delete(outUri)
-                if (deleted && decodes && result.blameHardware) return null
+                if (deleted && result.notStarted) return Attempt.Ended(JobState.Waiting)
+                val softwareDecoding = decodes && builder.build(settings, info, "", "", extraArgs, hardwareDecoding = false).problems.isEmpty()
+                if (deleted && softwareDecoding && result.blameHardware) return Attempt.RetryInSoftware
                 val message = if (deleted) result.message
                 else result.message + "\n" + context.getString(R.string.error_partial_left, name)
-                JobState.Failed(JobKind.BUILDER, message, if (hardware && result.blameHardware) request.withSoftwareEncoder() else null)
+                JobState.Failed(message, if (hardware && result.blameHardware) request.withSoftwareEncoder(info) else null)
             }
-        }
+        })
     }
 
     /**
      * Command mode. {in} becomes the chosen file and {out.ext} a temporary file in the cache. On success everything
      * the command wrote there is copied to Downloads (Download/MaterialFFmpeg).
      */
-    fun runCommand(command: String, input: InputFile?, info: MediaInfo?) = launchJob(JobKind.COMMAND) {
+    private suspend fun runCommand(request: CommandJob): JobState? {
+        val input = request.input
         val template = try {
-            CommandTemplate(command)
+            CommandTemplate(request.command)
         } catch (e: CommandLine.ParseException) {
-            return@launchJob JobState.Failed(JobKind.COMMAND, context.getString(R.string.unterminated_quote, e.quote.toString()))
+            return JobState.Failed(context.getString(R.string.unterminated_quote, e.quote.toString()))
         }
-        if (template.needsInput && input == null) return@launchJob JobState.Failed(JobKind.COMMAND, context.getString(R.string.error_no_input))
+        if (template.needsInput && input == null) return JobState.Failed(context.getString(R.string.error_no_input))
         workDir.mkdirs()
         val base = CommandTemplate.baseName(input?.name ?: "")
         val outputs = mutableListOf<File>()
@@ -193,21 +189,38 @@ class JobRunner(
         val started = SystemClock.elapsedRealtime()
         val blocked = LocalNetworkPermission.isMissingFor(context, args)
         // Said in advance as well: waiting for a connection that is blocked does not fail
-        if (blocked) _log.update { it + context.getString(R.string.error_local_network) }
+        if (blocked) log(context.getString(R.string.error_local_network))
         // ffprobe reports no progress
-        val result = execute(JobKind.COMMAND, program, false, tool, args, expectedUs = if (tool == Tool.FFMPEG) info?.durationUs ?: 0 else 0)
-        if (cancelRequested) return@launchJob JobState.Idle
+        val duration = if (tool == Tool.FFMPEG && template.needsInput) durationUs(request) else 0
+        if (cancelRequested || timedOut) return stopped()
+        val result = execute(program, false, tool, args, expectedUs = duration)
+        if (cancelRequested) return null
+        if (result.notStarted) return JobState.Waiting
         if (!result.succeeded && !result.partial) {
-            return@launchJob JobState.Failed(JobKind.COMMAND,
+            return JobState.Failed(
                 if (blocked) context.getString(R.string.error_local_network) + "\n" + result.message else result.message)
         }
 
-        _state.value = JobState.Running(JobKind.COMMAND, null, false, null, 0.0, null, false, saving = true)
+        update { JobState.Running(saving = true) }
         val size = workDir.walk().filter { it.isFile }.sumOf { it.length() }
-        val saved = saveToDownloads(outputs, base) ?: return@launchJob JobState.Idle
-        if (result.partial) return@launchJob JobState.Failed(JobKind.COMMAND, result.message)
-        JobState.Done(JobKind.COMMAND, saved.uris, outputs.map(::mimeType).distinct().singleOrNull() ?: "*/*", input?.size ?: 0, size,
-            SystemClock.elapsedRealtime() - started, program, isSet = saved.isSet)
+        val saved = saveToDownloads(outputs, base) ?: return null
+        if (result.partial) return JobState.Failed(result.message, partial = true)
+        return JobState.Done(saved.uris, outputs.map(::mimeType).distinct().singleOrNull() ?: "*/*", input?.size ?: 0, size,
+            SystemClock.elapsedRealtime() - started, isSet = saved.isSet, pipeline = pipeline)
+    }
+
+    /** Only for the progress, so the command also runs with an input ffprobe cannot read */
+    private suspend fun durationUs(request: CommandJob): Long {
+        val input = request.input ?: return 0
+        return try {
+            (request.info ?: infoOf(input))?.durationUs ?: 0
+        } catch (e: IOException) {
+            Log.w(TAG, "no duration of ${input.uri}", e)
+            0
+        } catch (e: IllegalStateException) { // refused by ffprobe
+            Log.w(TAG, "no duration of ${input.uri}", e)
+            0
+        }
     }
 
     private class Saved(val uris: List<Uri>, val isSet: Boolean)
@@ -240,46 +253,10 @@ class JobRunner(
 
     private fun mimeType(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase(Locale.ROOT)) ?: "application/octet-stream"
 
-    private fun SettingsJob.withSoftwareEncoder(): SettingsJob? {
+    private fun SettingsJob.withSoftwareEncoder(info: MediaInfo): SettingsJob? {
         val from = settings.video as? VideoSettings.Encode ?: return null
         val software = VideoEncoder.forCodec(from.encoder.codec).firstOrNull { !it.hardware } ?: return null
         return copy(settings = settings.copy(video = CommandBuilder.switchEncoder(from, software, info.video ?: return null)))
-    }
-
-    fun cancel() {
-        if (!busy) return
-        cancelRequested = true // first: execute() reads it after publishing its run, so one of the two sees the other
-        run?.cancel()
-    }
-
-    /** Dismisses the result */
-    fun dismiss() {
-        if (!busy) _state.value = JobState.Idle
-    }
-
-    private fun launchJob(kind: JobKind, block: suspend () -> JobState) {
-        if (busy) return
-        cancelRequested = false
-        timedOut = false
-        _log.value = emptyList()
-        _state.value = JobState.Running(kind, null, false, null, 0.0, null, false)
-        job = scope.launch {
-            _state.value = try {
-                recovery.join()
-                JobForegroundService.hold(context, onTimeout = { timedOut = true; run?.cancel(TIME_LIMIT_GRACE_MS) }) {
-                    try {
-                        selfTest.pausedWhile { block() }
-                    } finally {
-                        workDir.deleteRecursively()
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "$kind job failed", e)
-                JobState.Failed(kind, context.messageOf(e))
-            }
-        }
     }
 
     private class Result(
@@ -287,29 +264,38 @@ class JobRunner(
         val message: String,
         /** Stopped by the time limit, but what was encoded until then is a complete file */
         val partial: Boolean = false,
+        /** The time limit came before the engine began */
+        val notStarted: Boolean = false,
         /** The failure can come from the HW codecs (and not from the files) */
         val blameHardware: Boolean = false,
     )
 
     private suspend fun execute(
-        kind: JobKind, label: String, hardware: Boolean, tool: Tool, args: List<String>, expectedUs: Long,
+        label: String, hardware: Boolean, tool: Tool, args: List<String>, expectedUs: Long,
         /** A HW decoder takes part. Like the encoder it can hang or fail */
         hardwareDecoder: Boolean = false,
     ): Result {
         val usesCodecs = hardware || hardwareDecoder
         var finished: EngineEvent.Finished? = null
         var crashed = false
+        var notStarted = false
         var hwStalled = false
         var framesSeen = false
         var outTimeUs = 0L
         var finalizing = false
-        _state.value = JobState.Running(kind, label, hardware, if (expectedUs > 0) 0f else null, 0.0, null, false)
+        pipeline = null
+        update { JobState.Running(label, fraction = if (expectedUs > 0) 0f else null) }
         val run = EngineRun().also { this.run = it }
         if (cancelRequested || timedOut) run.cancel() // pressed while the job was still preparing
         engine.execute(tool, args, stallTimeoutMs = if (hardware) HW_STALL_MS else SW_STALL_MS, run = run).collect { e ->
             when (e) {
                 is EngineEvent.Log -> {
-                    _log.update { (it + e.line).takeLast(MAX_LOG) }
+                    log(e.line)
+                    // Of several videos in a command, the one that uses hardware is worth showing
+                    if (pipeline?.usesHardware != true) Pipeline.actual(e.line, args, ::hasHardware)?.let { p ->
+                        pipeline = p
+                        update { it.copy(pipeline = p) }
+                    }
                     // +faststart rewrites the whole file at the end, without any progress
                     if ("Starting second pass: moving the moov atom" in e.line) finalizing = true
                 }
@@ -319,7 +305,7 @@ class JobRunner(
                     outTimeUs = p.outTimeUs
                     val fraction = if (expectedUs > 0) (p.outTimeUs.toFloat() / expectedUs).coerceIn(0f, 1f) else null
                     val eta = if (expectedUs > 0 && p.speed > 0) ((expectedUs - p.outTimeUs) / 1e6 / p.speed).toLong().coerceAtLeast(0) else null
-                    _state.update { s -> (s as? JobState.Running)?.copy(fraction = fraction, speed = p.speed.takeIf { !it.isNaN() } ?: 0.0, etaSec = eta, stalled = false) ?: s }
+                    update { it.copy(fraction = fraction, speed = p.speed.takeIf { s -> !s.isNaN() } ?: 0.0, etaSec = eta, stalled = false) }
                 }
                 is EngineEvent.Stalled -> {
                     // A hung HW codec is ended here. Opening a slow input and finishing the file take their time as well,
@@ -337,17 +323,18 @@ class JobRunner(
                             hwStalled = true
                             run.cancel(graceMs = 0)
                         }
-                        else -> _state.update { s -> (s as? JobState.Running)?.copy(stalled = true) ?: s }
+                        else -> update { it.copy(stalled = true) }
                     }
                 }
                 is EngineEvent.Finished -> finished = e
                 EngineEvent.Crashed -> crashed = true
-                EngineEvent.CancelledBeforeStart -> Unit // only after cancel(); the callers check cancelRequested first
+                EngineEvent.CancelledBeforeStart -> notStarted = true // only after cancel(); the callers check cancelRequested first
             }
         }
         val f = finished
         return when {
             f?.succeeded == true -> Result(true, "") // also when a limit was reached at the last moment
+            timedOut && notStarted -> Result(false, context.getString(R.string.error_time_limit), notStarted = true)
             timedOut -> if (f?.returnCode == EXIT_SIGINT && !f.emptyOutput) Result(false, context.getString(R.string.error_time_limit_saved), partial = true)
             else Result(false, context.getString(R.string.error_time_limit))
             hwStalled -> Result(false, context.getString(R.string.error_hw_not_responding), blameHardware = true)
@@ -359,6 +346,8 @@ class JobRunner(
             }, blameHardware = usesCodecs && f.returnCode !in FILE_ERRORS)
         }
     }
+
+    private fun hasHardware(codec: VideoCodec, encoder: Boolean) = if (encoder) builder.hardwareEncoder(codec) != null else builder.hasDecoder(codec)
 
     /** The cause comes first and its consequences last, so long lists are cut in the middle */
     private fun summarize(errors: List<String>): String =
@@ -379,21 +368,22 @@ class JobRunner(
         throw IOException((e.message ?: e.toString()) + "\n" + context.getString(R.string.error_partial_left, name), e)
     }
 
-    private companion object {
-        const val HW_STALL_MS = 15_000L
-        const val HW_START_STALL_MS = 60_000L
-        const val HW_END_STALL_MS = 120_000L
-        const val SW_STALL_MS = 60_000L
+    companion object {
+        fun workDir(context: Context) = File(context.cacheDir, "job")
+
+        private const val HW_STALL_MS = 15_000L
+        private const val HW_START_STALL_MS = 60_000L
+        private const val HW_END_STALL_MS = 120_000L
+        private const val SW_STALL_MS = 60_000L
         /** CPU cores in use. Asking a hung decoder for frames over and over takes 0.1 to 0.2; an encoder at work about 1 or more */
-        const val HUNG_LOAD = 0.5f
+        private const val HUNG_LOAD = 0.5f
         /** +faststart rewrites the whole file */
-        const val TIME_LIMIT_GRACE_MS = 10 * 60_000L
-        const val MAX_LOG = 2000
-        const val EXIT_SIGINT = 255
+        private const val TIME_LIMIT_GRACE_MS = 10 * 60_000L
+        private const val EXIT_SIGINT = 255
         /** AVERROR(EPERM, ENOENT, EIO, EACCES, ENOSPC, EROFS) */
-        val FILE_ERRORS = setOf(-1, -2, -5, -13, -28, -30)
-        const val FIRST_ERRORS = 4
-        const val LAST_ERRORS = 2
-        const val TAG = "MffJobs"
+        private val FILE_ERRORS = setOf(-1, -2, -5, -13, -28, -30)
+        private const val FIRST_ERRORS = 4
+        private const val LAST_ERRORS = 2
+        private const val TAG = "MffJobs"
     }
 }

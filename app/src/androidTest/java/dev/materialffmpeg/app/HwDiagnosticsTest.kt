@@ -36,7 +36,7 @@ class HwDiagnosticsTest {
         app.getSharedPreferences("hw_selftest", 0).edit().clear().commit()
         // Fresh instances so the cleared results are reloaded
         val engine = EngineClient.get(app)
-        val catalog = HwEncoderCatalog(app)
+        val catalog = HwEncoderCatalog(app, HwDecoderCatalog())
         val selfTest = HwSelfTest(app, engine, catalog, CoroutineScope(SupervisorJob() + Dispatchers.Default))
         Log.i(TAG, "tests: ${catalog.allTests().joinToString { it.key }}")
         selfTest.start()
@@ -60,7 +60,7 @@ class HwDiagnosticsTest {
     fun foregroundWorkPausesSelfTest() = runBlocking {
         app.getSharedPreferences("hw_selftest", 0).edit().clear().commit()
         val engine = EngineClient.get(app)
-        val catalog = HwEncoderCatalog(app)
+        val catalog = HwEncoderCatalog(app, HwDecoderCatalog())
         assumeTrue("no HW encoder on this device", catalog.allTests().isNotEmpty())
         val selfTest = HwSelfTest(app, engine, catalog, CoroutineScope(SupervisorJob() + Dispatchers.Default))
 
@@ -84,7 +84,7 @@ class HwDiagnosticsTest {
         val interrupted = catalog.results.value
 
         app.getSharedPreferences("hw_selftest", 0).edit().clear().commit()
-        val fresh = HwEncoderCatalog(app)
+        val fresh = HwEncoderCatalog(app, HwDecoderCatalog())
         val again = HwSelfTest(app, engine, fresh, CoroutineScope(SupervisorJob() + Dispatchers.Default))
         again.start()
         withTimeout(120_000) { while (fresh.pendingTests().isNotEmpty() || again.running.value) delay(100) }

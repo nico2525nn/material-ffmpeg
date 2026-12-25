@@ -19,12 +19,11 @@ import java.io.IOException
 
 /**
  * Short runs of ffprobe / ffmpeg whose output the UI waits for: media info, and the encoders in the build
- * with their options. They pause the HW self-test so the user never waits behind it.
+ * with their options. They have an engine of their own, so nobody waits for a job or the HW self-test.
  */
 class EngineQueries(
     private val context: Context,
     private val engine: EngineClient,
-    private val selfTest: HwSelfTest,
 ) {
     /** Gets media info with ffprobe */
     suspend fun probe(uri: android.net.Uri): MediaInfo {
@@ -71,8 +70,8 @@ class EngineQueries(
     private fun failureMessage(run: Run) =
         run.finished.errors.joinToString("\n").ifEmpty { context.getString(R.string.error_exit_code, run.finished.returnCode) }
 
-    /** The timeout matters because the engine is blocked for everything else until the tool ends */
-    private suspend fun run(tool: Tool, args: List<String>, timeoutMs: Long, @StringRes timeoutMessage: Int): Run = selfTest.pausedWhile {
+    /** The timeout matters because further questions wait until the tool ends */
+    private suspend fun run(tool: Tool, args: List<String>, timeoutMs: Long, @StringRes timeoutMessage: Int): Run {
         val out = StringBuilder()
         var finished: EngineEvent.Finished? = null
         try {
@@ -86,7 +85,7 @@ class EngineQueries(
         } catch (e: EngineTimeoutException) {
             throw IOException(context.getString(timeoutMessage), e)
         }
-        Run(out.toString(), finished ?: throw IOException(context.getString(R.string.error_engine_crashed)))
+        return Run(out.toString(), finished ?: throw IOException(context.getString(R.string.error_engine_crashed)))
     }
 
     private companion object {

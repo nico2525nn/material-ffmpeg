@@ -1,7 +1,9 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 
 package dev.materialffmpeg.app
 
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,17 +19,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -47,66 +48,68 @@ fun CommandScreen(
     command: String,
     onCommandChange: (String) -> Unit,
     input: MainViewModel.Input?,
-    job: JobState,
+    jobs: List<JobEntry>,
+    alreadyAdded: Boolean,
     log: List<String>,
     onPick: () -> Unit,
     onRun: () -> Unit,
-    onCancel: () -> Unit,
+    onCancel: (Long) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    val running = job is JobState.Running
     val listState = rememberLazyListState()
     LaunchedEffect(log.size) { if (log.isNotEmpty()) listState.scrollToItem(log.lastIndex) }
 
-    Scaffold { padding ->
+    val background = MaterialTheme.colorScheme.surfaceContainer
+    Scaffold(
+        containerColor = background,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.command)) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back)) } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = background),
+            )
+        },
+    ) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back)) }
-                Text(stringResource(R.string.command), style = MaterialTheme.typography.titleLarge)
-            }
-            OutlinedTextField(
+            TextField(
                 value = command,
                 onValueChange = onCommandChange,
                 modifier = Modifier.fillMaxWidth(),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 minLines = 3,
-                enabled = !running,
                 supportingText = {
-                    Text(input?.let { stringResource(R.string.command_hint_input, it.file.name) } ?: stringResource(R.string.command_hint))
+                    Text(input?.let { stringResource(R.string.command_hint_input, it.files.joinToString { f -> f.name }) } ?: stringResource(R.string.command_hint))
                 },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (running) {
-                    OutlinedButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
-                } else {
-                    Button(onClick = onRun, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.run)) }
-                    TextButton(onClick = onPick) { Text(stringResource(if (input == null) R.string.choose_file else R.string.change_file)) }
+                Button(onClick = onRun, enabled = !alreadyAdded, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(if (jobs.any(JobEntry::isPending)) R.string.add_to_queue else R.string.run))
                 }
+                TextButton(onClick = onPick) { Text(stringResource(if (input == null) R.string.choose_file else R.string.change_file)) }
             }
-            when (job) {
-                is JobState.Running -> {
-                    val f = job.fraction
-                    if (f != null) LinearWavyProgressIndicator(progress = { f }, Modifier.fillMaxWidth())
-                    else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                }
-                // Results of jobs started elsewhere (the main screen) are not shown here
-                is JobState.Done -> if (job.kind == JobKind.COMMAND) Text(
+            val running = jobs.firstOrNull { it.state is JobState.Running }
+            val waiting = jobs.count { it.state == JobState.Waiting }
+            if (running != null) RunningCard(running, running.state as JobState.Running) { onCancel(running.id) }
+            if (waiting > 0) Text(stringResource(R.string.waiting_n, waiting), style = MaterialTheme.typography.bodyMedium)
+            // Results of jobs started on the main screen are shown there only
+            if (running == null) when (val state = jobs.lastOrNull { !it.isPending && it.request is CommandJob }?.state) {
+                is JobState.Done -> Text(
                     listOfNotNull(
                         stringResource(R.string.done),
-                        formatDuration(job.elapsedMs * 1000),
-                        job.outputs.size.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.saved_to_downloads, it, it) },
+                        formatDuration(state.elapsedMs * 1000),
+                        state.outputs.size.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.saved_to_downloads, it, it) },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall,
                 )
-                is JobState.Failed -> if (job.kind == JobKind.COMMAND) Text(job.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
-                JobState.Idle -> Unit
+                is JobState.Failed -> Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                else -> Unit
             }
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.large,
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 16.dp),
             ) {

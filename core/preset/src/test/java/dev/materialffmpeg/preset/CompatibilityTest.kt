@@ -22,7 +22,7 @@ class CompatibilityTest {
     @Test
     fun defaultsRunInEveryContainer() = check(
         inputs.flatMap { (name, info) ->
-            val d = CommandBuilder.defaults(info)
+            val d = builder.adapt(builder.initial(), info)
             assertTrue("$name: the defaults must be runnable", builder.build(d, info, "", "").problems.isEmpty())
             Container.entries.map { Case(name, d.copy(container = it)) }
         },
@@ -154,7 +154,7 @@ class CompatibilityTest {
             val info = probe(out!!)
             assertEquals(listOf(1, 1, false), listOf(info.videoCount, info.attachments.size, info.hasCover))
         }
-        assertEquals(listOf(Note.CoverDropped), builder.build(CommandBuilder.defaults(inputs.getValue("attachments.mkv")), inputs.getValue("attachments.mkv"), "", "").notes)
+        assertEquals(listOf(Note.CoverDropped), builder.build(OutputSettings(Container.MKV, VideoSettings.Copy, AudioSettings.Copy), inputs.getValue("attachments.mkv"), "", "").notes)
     }
 
     // --- Running ---------------------------------------------------------------------------

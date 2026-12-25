@@ -10,5 +10,10 @@
             android:name=".EngineService"
             android:exported="false"
             android:process=":engine" />
+        <!-- The same for short questions such as ffprobe, which must not wait for a job -->
+        <service
+            android:name=".QueryService"
+            android:exported="false"
+            android:process=":query" />
     </application>
 </manifest>

@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         app.prewarm()
         app.selfTest.start()
+        app.jobs.start()
     }
 
     override fun onStop() {
@@ -57,16 +59,16 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    /** Share (ACTION_SEND) / open (ACTION_VIEW) from other apps */
+    /** Share (ACTION_SEND, ACTION_SEND_MULTIPLE) / open (ACTION_VIEW) from other apps */
     private fun handle(intent: Intent?) {
-        val uri = when (intent?.action) {
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            Intent.ACTION_VIEW -> intent.data
-            else -> null
+        val uris = when (intent?.action) {
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            else -> emptyList()
         }
-        when (uri?.scheme) {
-            null -> Unit
-            ContentResolver.SCHEME_CONTENT -> vm.open(uri)
+        when {
+            uris.all { it.scheme == ContentResolver.SCHEME_CONTENT } -> vm.open(uris)
             // Any app can send an intent, and FFmpeg would open http: and files private to this app as well
             else -> Toast.makeText(this, R.string.error_unsupported_link, Toast.LENGTH_LONG).show()
         }
@@ -76,28 +78,32 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun App(vm: MainViewModel) {
     val input by vm.input.collectAsStateWithLifecycle()
-    val job by vm.job.collectAsStateWithLifecycle()
+    val jobs by vm.jobs.collectAsStateWithLifecycle()
     val log by vm.log.collectAsStateWithLifecycle()
     val command by vm.command.collectAsStateWithLifecycle()
+    val commandAdded by vm.commandAlreadyAdded.collectAsStateWithLifecycle()
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::open) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), vm::open)
     val pickMedia = { pick.launch(arrayOf("video/*", "audio/*", "image/*", "application/octet-stream")) }
 
-    // Asks for the progress notification permission (Android 13+) when a job starts. Jobs run even if denied
+    // Asks for the progress notification permission (Android 13+) when a job starts, until it is denied once.
+    // Jobs run without it
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    val notificationsMissing = {
+    val shouldAskNotifications = {
         Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == false
     }
-    val askNotifications = { if (notificationsMissing()) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    val askNotifications = { if (shouldAskNotifications()) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
     // This one has to be answered first. When it is denied, the command runs anyway and says why it may fail.
     // An empty result is no answer: Android returns it for a second request while the first one is open
     val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (it.isNotEmpty()) vm.runCommand() }
     val runCommand = {
         if (LocalNetworkPermission.isMissingFor(context, vm.commandArguments())) {
-            localNetwork.launch(listOfNotNull(LocalNetworkPermission.NAME, Manifest.permission.POST_NOTIFICATIONS.takeIf { notificationsMissing() }).toTypedArray())
+            localNetwork.launch(listOfNotNull(LocalNetworkPermission.NAME, Manifest.permission.POST_NOTIFICATIONS.takeIf { shouldAskNotifications() }).toTypedArray())
         } else {
             askNotifications()
             vm.runCommand()
@@ -110,7 +116,8 @@ private fun App(vm: MainViewModel) {
                 command = command,
                 onCommandChange = { vm.command.value = it },
                 input = input,
-                job = job,
+                jobs = jobs,
+                alreadyAdded = commandAdded,
                 log = log,
                 onPick = pickMedia,
                 onRun = runCommand,
@@ -121,7 +128,7 @@ private fun App(vm: MainViewModel) {
             Screen.Home -> HomeScreen(
                 vm = vm,
                 input = input,
-                job = job,
+                jobs = jobs,
                 onPick = pickMedia,
                 onRun = { askNotifications(); vm.run() },
                 onRetry = { askNotifications(); vm.retryWithSoftware(it) },

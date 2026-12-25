@@ -2,7 +2,6 @@
 <resources>
     <!-- メイン画面 -->
     <string name="command">コマンド</string>
-    <string name="more_options">その他</string>
     <string name="licenses">ライセンス</string>
     <string name="choose_input">入力を選ぶ</string>
     <string name="close">閉じる</string>
@@ -24,17 +23,10 @@
     <string name="group_audio">音声</string>
     <string name="group_range">範囲</string>
     <string name="group_command">コマンド</string>
-    <string name="container">コンテナ</string>
-    <string name="container_audio_only">%1$s (音声のみ)</string>
     <string name="extra_options">追加オプション</string>
-    <string name="codec">コーデック</string>
     <string name="encoder">エンコーダ</string>
     <string name="choice_copy">コピー</string>
-    <string name="choice_copy_codec">コピー (%1$s)</string>
     <string name="choice_none">なし</string>
-    <string name="choice_none_video">なし (-vn)</string>
-    <string name="choice_none_audio">なし (-an)</string>
-    <string name="choice_other_encoder">その他のエンコーダ…</string>
     <string name="choice_auto">自動</string>
     <string name="choice_source">元のまま</string>
     <string name="choice_source_value">元のまま (%1$s)</string>
@@ -89,7 +81,8 @@
     <!-- 結果 -->
     <string name="done">完了</string>
     <string name="share">共有</string>
-    <string name="open">開く</string>
+    <string name="show_log">ログを表示</string>
+    <string name="hide_log">ログを隠す</string>
     <string name="retry_software">SW エンコーダで再実行</string>
     <string name="error_hw_not_responding">ハードウェアエンコーダが応答しませんでした</string>
     <string name="error_engine_crashed">エンジンが異常終了しました</string>
@@ -113,11 +106,10 @@
     <string name="load_failed_retry">失敗 · タップで再試行</string>
     <string name="job_channel">処理中のジョブ</string>
     <string name="job_running">FFmpeg を実行中</string>
-    <string name="error_time_limit">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)</string>
+    <string name="error_time_limit">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。待機中のジョブはアプリを開くと再開します</string>
     <string name="log_software_decoding">ハードウェアデコードに失敗したため、ソフトウェアデコードでやり直します</string>
-    <string name="error_interrupted">アプリが終了したため、前回のジョブは中断されました。途中までの出力は削除しました</string>
-    <string name="busy">実行中のジョブが終わるまでお待ちください</string>
-    <string name="error_time_limit_saved">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。そこまでの分は保存しました</string>
+    <string name="error_interrupted">ジョブの実行中にアプリが終了しました。途中までの出力は削除しました。待機中のジョブがあれば、それも失われました</string>
+    <string name="error_time_limit_saved">Android がジョブを止めました (バックグラウンドで動けるのは 1 日 6 時間までです)。そこまでの分は保存しました。待機中のジョブはアプリを開くと再開します</string>
     <string name="error_no_input">{in} に使うファイルを先に選んでください</string>
     <string name="error_local_network">Android がローカルネットワークへの接続を止めています。設定でこのアプリに「付近のデバイス」を許可してください</string>
     <string name="error_unsupported_link">開けるのはファイルだけです</string>
@@ -131,4 +123,27 @@
     <string name="saving">保存中…</string>
     <string name="note_video_single">映像は最初の 1 本だけを使います</string>
     <string name="note_cover_dropped">表紙の画像は省かれます</string>
+    <!-- 順番待ち -->
+    <string name="add_to_queue">キューに追加</string>
+    <string name="waiting_n">待機中: %1$d</string>
+    <string name="group_finished">終了</string>
+    <string name="clear_list">一覧を消す</string>
+    <string name="remove_all">すべて消す</string>
+    <plurals name="more_files">
+        <item quantity="other">ほか %1$d 件も同じ設定: %2$s</item>
+    </plurals>
+    <string name="problem_ten_bit_direct">%1$s では、この条件で 10bit にできません。対応チップ、10bit HEVC の入力 (リミテッドレンジ、幅が 16 の倍数)、MP4 / MOV が必要で、拡大縮小と追加オプションは使えません</string>
+    <string name="note_start_after_file">開始位置がファイルの終わりより後のようです</string>
+    <string name="show_all">すべて表示 (%1$d)</string>
+    <string name="too_many_files">最初の %1$d 件だけを使います</string>
+    <!-- Hardware -->
+    <string name="hardware">ハードウェア対応</string>
+    <string name="decode">デコード</string>
+    <string name="encode">エンコード</string>
+    <string name="scaling">縮小</string>
+    <string name="reset">リセット</string>
+    <string name="codec">コーデック</string>
+    <string name="container">形式</string>
+    <string name="choose_input_detail">動画・音声・画像。複数も可</string>
+    <string name="choice_other_encoder">その他…</string>
 </resources>

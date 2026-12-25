@@ -16,6 +16,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** The same service in the :query process, for runs that must not wait for a job */
+class QueryService : EngineService()
+
 /**
  * Service that runs FFmpeg in the :engine process.
  *
@@ -24,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Bound only. The client keeps the process important (a foreground service for long jobs), and when the client dies
  *   this process goes with it: nobody else could publish or delete the output.
  */
-class EngineService : Service() {
+open class EngineService : Service() {
 
     private val used = AtomicBoolean(false)
     private val running = AtomicBoolean(false)

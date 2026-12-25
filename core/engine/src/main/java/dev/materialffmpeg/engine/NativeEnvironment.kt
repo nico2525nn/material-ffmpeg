@@ -12,7 +12,7 @@ import java.util.Base64
 
 /**
  * Prepares the runtime environment for the external libraries FFmpeg uses (fontconfig / OpenSSL).
- * Call once in the :engine process before running a tool.
+ * Call once per engine process before running a tool.
  */
 internal object NativeEnvironment {
 
@@ -83,12 +83,20 @@ internal object NativeEnvironment {
             return null
         }
         if (failed > 0) Log.w(TAG, "CA bundle: ${certs.size - failed} certificates, $failed skipped")
-        // Write to a temporary file and rename, so a crash mid-write never leaves a truncated bundle in place
-        val tmp = File(context.cacheDir, "cacerts.pem.tmp")
-        tmp.writeText(pem.toString())
-        if (!tmp.renameTo(bundle)) throw IOException("cannot replace $bundle")
-        marker.writeText(fingerprint)
+        replace(bundle, pem.toString())
+        replace(marker, fingerprint)
         return bundle
+    }
+
+    /** Never leaves a truncated file, also when the other engine process writes the same one or this one is killed */
+    private fun replace(file: File, text: String) {
+        val tmp = File.createTempFile(file.name, ".tmp", file.parentFile)
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) throw IOException("cannot replace $file")
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun writeFontsConf(context: Context): File {
@@ -112,7 +120,7 @@ internal object NativeEnvironment {
             |</fontconfig>
             |""".trimMargin()
         val file = File(context.filesDir, "fonts.conf")
-        if (!file.exists() || file.readText() != conf) file.writeText(conf)
+        if (!file.exists() || file.readText() != conf) replace(file, conf)
         return file
     }
 

@@ -20,14 +20,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Client that calls FFmpeg in the :engine process from the UI process.
+ * Client that calls FFmpeg in another process from the UI process.
  *
- * Jobs run one at a time. The engine process is recreated for every job, so
- * the next job waits for the previous process to exit.
+ * Each client runs one tool at a time. Its process is recreated for every run, so
+ * the next one waits for the previous process to exit. The clients do not wait for each other.
  */
-class EngineClient private constructor(context: Context) {
+class EngineClient private constructor(context: Context, private val service: Class<out EngineService>) {
 
     private val app = context.applicationContext
     private val mutex = Mutex()
@@ -100,7 +101,7 @@ class EngineClient private constructor(context: Context) {
                 }
             }
 
-            val intent = Intent(app, EngineService::class.java)
+            val intent = Intent(app, service)
             conn = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                     val onDeath = IBinder.DeathRecipient {
@@ -130,7 +131,7 @@ class EngineClient private constructor(context: Context) {
                 override fun onServiceDisconnected(name: ComponentName) = Unit
             }
             if (!app.bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)) {
-                close(IllegalStateException("failed to bind EngineService"))
+                close(IllegalStateException("failed to bind ${service.simpleName}"))
             }
         } catch (e: Throwable) {
             close(e)
@@ -159,7 +160,7 @@ class EngineClient private constructor(context: Context) {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
             override fun onServiceDisconnected(name: ComponentName) = Unit
         }
-        if (app.bindService(Intent(app, EngineService::class.java), conn, Context.BIND_AUTO_CREATE)) warm = conn
+        if (app.bindService(Intent(app, service), conn, Context.BIND_AUTO_CREATE)) warm = conn
     }
 
     fun releasePrewarm() {
@@ -183,9 +184,14 @@ class EngineClient private constructor(context: Context) {
         private const val START_TIMEOUT_MS = 20_000L
         const val DEFAULT_STALL_TIMEOUT_MS = 30_000L
 
-        @Volatile private var instance: EngineClient? = null
+        private val clients = ConcurrentHashMap<Class<out EngineService>, EngineClient>()
 
-        fun get(context: Context): EngineClient =
-            instance ?: synchronized(this) { instance ?: EngineClient(context).also { instance = it } }
+        /** For jobs, which can take hours */
+        fun get(context: Context) = get(context, EngineService::class.java)
+
+        /** For short questions such as ffprobe. They are answered while a job runs */
+        fun forQueries(context: Context) = get(context, QueryService::class.java)
+
+        private fun get(context: Context, service: Class<out EngineService>) = clients.computeIfAbsent(service) { EngineClient(context, service) }
     }
 }

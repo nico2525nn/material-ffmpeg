@@ -66,11 +66,11 @@ enum class VideoEncoder(
             else -> listOf(RateMode.CRF, RateMode.VBR, RateMode.CBR)
         }
 
-    /**
-     * Not with HW: FFmpeg feeds MediaCodec encoders 8-bit frames only. It accepts p010le and -profile:v main10, but
-     * converts to yuv420p first, so the result is 8-bit video labeled Main 10
-     */
+    /** From any source */
     val supports10Bit get() = !hardware && codec != VideoCodec.H264
+
+    /** Only with frames straight from a HW decoder, see [CommandBuilder.Decoding.DIRECT], and if the device can do it */
+    val supports10BitDirect get() = this == HEVC_MEDIACODEC
 
     companion object {
         fun forCodec(codec: VideoCodec) = entries.filter { it.codec == codec }
@@ -81,6 +81,11 @@ private val X26X_PRESETS = listOf("ultrafast", "superfast", "veryfast", "faster"
 
 @Serializable
 sealed interface VideoSettings {
+    val isEncoded get() = this is Encode || this is Custom
+    /** null = keep the source */
+    val height: Int? get() = null
+    val fps: Double? get() = null
+
     @Serializable data object Copy : VideoSettings
     @Serializable data object Disabled : VideoSettings
     @Serializable
@@ -91,9 +96,8 @@ sealed interface VideoSettings {
         val quality: Int,
         val bitrateKbps: Int,
         val preset: String?,
-        /** null = keep the source */
-        val height: Int? = null,
-        val fps: Double? = null,
+        override val height: Int? = null,
+        override val fps: Double? = null,
         val tenBit: Boolean = false,
         /** Encoder-specific AVOptions (-name value) */
         val options: Map<String, String> = emptyMap(),
@@ -109,8 +113,8 @@ sealed interface VideoSettings {
         /** -q:v */
         val quality: Int? = null,
         val pixFmt: String? = null,
-        val height: Int? = null,
-        val fps: Double? = null,
+        override val height: Int? = null,
+        override val fps: Double? = null,
         val options: Map<String, String> = emptyMap(),
     ) : VideoSettings
 }
@@ -164,7 +168,16 @@ data class HwEncoder(
     val operatingRate: Int? = null,
     /** The self-test has passed frames straight from a decoder to this encoder */
     val direct: Boolean = false,
+    /** The same with 10-bit frames */
+    val directTenBit: Boolean = false,
+    /** The self-test has scaled frames on the GPU on their way from a decoder to this encoder, with these colors as the result */
+    val gpu: SurfaceColors? = null,
+    /** The same with 10-bit HDR frames, tone mapped */
+    val gpuHdr: Boolean = false,
 )
+
+/** What an encoder turns the RGB of the GPU into. Some always do it the way of BT.601, whatever they are told */
+enum class SurfaceColors(val ffName: String) { BT709("bt709"), BT601("smpte170m") }
 
 /** Returns a matching HW encoder, or null (implemented in the app from MediaCodecList) */
 fun interface HardwareEncoders {

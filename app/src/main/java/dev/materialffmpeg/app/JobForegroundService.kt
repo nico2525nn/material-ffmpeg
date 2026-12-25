@@ -1,6 +1,5 @@
 package dev.materialffmpeg.app
 
-import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,16 +9,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import android.util.Log
+import androidx.annotation.MainThread
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 
 /**
- * Foreground service (and wake lock) that keeps the app alive for a whole job, from preparing to saving the output.
+ * Foreground service that keeps the app alive while there are jobs, until the last output is saved.
  *
  * It lives in the UI process on purpose. That process creates, publishes and deletes the outputs, so it is the one that
  * must survive when the user leaves the app; the :engine process is bound by it and shares its priority.
@@ -27,29 +24,38 @@ import kotlinx.coroutines.withContext
 class JobForegroundService : Service() {
 
     private var lastStartId = 0
+    private var inForeground = false
+    /** The user has swiped the notification away. It stays away, although every update would bring it back */
+    private var hidden = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         service = this
         lastStartId = startId
+        if (intent?.action == ACTION_HIDE) {
+            hidden = true
+            if (!inForeground) stopSelf(startId) // the jobs ended just before
+            return START_NOT_STICKY
+        }
+        hidden = false
         try {
             startForeground(NOTIFICATION_ID, notification(), type)
+            inForeground = true
         } catch (e: IllegalStateException) {
-            // Refused, for example because the daily time limit is used up. The job goes on, but only as long as
+            // Refused, for example because the daily time limit is used up. The jobs go on, but only as long as
             // Android keeps an ordinary app alive
-            Log.w(TAG, "running the job without a foreground service", e)
+            Log.w(TAG, "running jobs without a foreground service", e)
         }
         // Already over: startForeground still had to be called once
-        if (onTimeout == null) finish()
+        if (owner == null) finish()
         return START_NOT_STICKY
     }
 
     /** Android 15+ allows 6 hours a day in the background, and kills the app if the service does not stop right away */
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "foreground service time limit reached (type=$fgsType)")
-        onTimeout?.invoke()
-        finish()
+        timeLimitReached()
     }
 
     override fun onDestroy() {
@@ -59,18 +65,30 @@ class JobForegroundService : Service() {
 
     /** Does nothing to a newer start that is still on its way (that is what the start id is for) */
     private fun finish() {
+        inForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         stopSelf(lastStartId)
     }
 
     private fun notification() = NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(android.R.drawable.stat_sys_upload)
-        .setContentTitle(getString(R.string.job_running))
+        .setContentTitle(status.name ?: getString(R.string.job_running))
+        .setContentText(
+            listOfNotNull(
+                status.percent?.let { "$it%" },
+                status.waiting.takeIf { it > 0 }?.let { getString(R.string.waiting_n, it) },
+            ).joinToString(" · ").ifEmpty { null },
+        )
         .setContentIntent(
             PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE),
         )
+        .setDeleteIntent(
+            PendingIntent.getService(this, 0, Intent(this, JobForegroundService::class.java).setAction(ACTION_HIDE), PendingIntent.FLAG_IMMUTABLE),
+        )
         .setOngoing(true)
-        .setProgress(0, 0, true)
+        .setOnlyAlertOnce(true)
+        .setProgress(100, status.percent ?: 0, status.percent == null)
         .build()
         .also {
             // Creating it again only updates the name (follows the current language)
@@ -79,46 +97,65 @@ class JobForegroundService : Service() {
             )
         }
 
-    /** The state below is only touched on the main thread, like the service callbacks */
+    /** What the notification shows. [name] and [percent] of the running job, if known */
+    data class Status(val name: String?, val percent: Int?, val waiting: Int)
+
+    /** Who needs the service. It ends with [release] of the last one that acquired it */
+    interface Owner {
+        /** Has to stop the job. The service is gone when this returns */
+        fun onTimeLimit()
+    }
+
+    /** Everything here is only touched on the main thread, like the service callbacks */
     companion object {
         private const val TAG = "MffJobService"
         private const val CHANNEL_ID = "engine"
         private const val NOTIFICATION_ID = 1
+        private const val ACTION_HIDE = "hide"
 
         /** mediaProcessing on Android 15+, dataSync below */
         private val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
         else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
 
         private var service: JobForegroundService? = null
-        /** Non-null while a job holds the service */
-        private var onTimeout: (() -> Unit)? = null
+        private var owner: Owner? = null
+        private var status = Status(null, null, 0)
 
-        /**
-         * Runs [block] with the service in the foreground and the CPU awake. [onTimeout] must stop the job. The wake lock
-         * outlasts the service: after a timeout the file is still being finished. One job at a time
-         */
-        suspend fun <T> hold(context: Context, onTimeout: () -> Unit, block: suspend () -> T): T {
-            // No timeout: a job takes as long as it takes, and Android releases the lock with the process
-            @SuppressLint("WakelockTimeout")
-            val wakeLock = context.getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "materialffmpeg:job").apply { acquire() }
+        /** Brings the service to the foreground if it is not there. Android only allows it while the app is visible */
+        @MainThread
+        fun acquire(context: Context, by: Owner) {
+            owner = by
+            if (service?.inForeground == true) return
             try {
-                withContext(Dispatchers.Main.immediate) {
-                    this@Companion.onTimeout = onTimeout
-                    try {
-                        ContextCompat.startForegroundService(context, Intent(context, JobForegroundService::class.java))
-                    } catch (e: IllegalStateException) { // ForegroundServiceStartNotAllowedException
-                        Log.w(TAG, "running the job without a foreground service", e)
-                    }
-                }
-                return block()
-            } finally {
-                wakeLock.release()
-                withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    this@Companion.onTimeout = null
-                    service?.finish()
-                }
+                ContextCompat.startForegroundService(context, Intent(context, JobForegroundService::class.java))
+            } catch (e: IllegalStateException) { // ForegroundServiceStartNotAllowedException
+                Log.w(TAG, "running jobs without a foreground service", e)
             }
+        }
+
+        /** Does nothing when someone else has acquired the service meanwhile */
+        @MainThread
+        fun release(by: Owner) {
+            if (owner !== by) return
+            owner = null
+            service?.finish()
+        }
+
+        @MainThread
+        fun show(new: Status) {
+            status = new
+            service?.takeIf { it.inForeground && !it.hidden }?.let {
+                it.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, it.notification())
+            }
+        }
+
+        @MainThread
+        @VisibleForTesting
+        fun timeLimitReached() {
+            val stopped = owner
+            owner = null
+            stopped?.onTimeLimit()
+            service?.finish()
         }
     }
 }

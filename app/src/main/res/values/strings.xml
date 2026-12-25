@@ -4,7 +4,6 @@
 
     <!-- Home screen -->
     <string name="command">Command</string>
-    <string name="more_options">More options</string>
     <string name="licenses">Licenses</string>
     <string name="choose_input">Choose input</string>
     <string name="close">Close</string>
@@ -27,17 +26,10 @@
     <string name="group_audio">Audio</string>
     <string name="group_range">Range</string>
     <string name="group_command">Command</string>
-    <string name="container">Container</string>
-    <string name="container_audio_only">%1$s (audio only)</string>
     <string name="extra_options">Extra options</string>
-    <string name="codec">Codec</string>
     <string name="encoder">Encoder</string>
     <string name="choice_copy">Copy</string>
-    <string name="choice_copy_codec">Copy (%1$s)</string>
     <string name="choice_none">None</string>
-    <string name="choice_none_video">None (-vn)</string>
-    <string name="choice_none_audio">None (-an)</string>
-    <string name="choice_other_encoder">Other encoders…</string>
     <string name="choice_auto">Auto</string>
     <string name="choice_source">Source</string>
     <string name="choice_source_value">Source (%1$s)</string>
@@ -92,7 +84,8 @@
     <!-- Results -->
     <string name="done">Done</string>
     <string name="share">Share</string>
-    <string name="open">Open</string>
+    <string name="show_log">Show log</string>
+    <string name="hide_log">Hide log</string>
     <string name="retry_software">Retry with SW encoder</string>
     <string name="error_hw_not_responding">The hardware encoder stopped responding</string>
     <string name="error_engine_crashed">The engine terminated unexpectedly</string>
@@ -117,11 +110,10 @@
     <string name="load_failed_retry">Failed · tap to retry</string>
     <string name="job_channel">Running jobs</string>
     <string name="job_running">Running FFmpeg</string>
-    <string name="error_time_limit">Android stopped the job: apps may work in the background for 6 hours a day at most</string>
+    <string name="error_time_limit">Android stopped the job: apps may work in the background for 6 hours a day at most. Waiting jobs go on when the app is opened</string>
     <string name="log_software_decoding">Hardware decoding failed. Trying again with software decoding</string>
-    <string name="error_interrupted">The last job was interrupted because the app was closed. Its unfinished output was deleted</string>
-    <string name="busy">Wait for the current job to finish</string>
-    <string name="error_time_limit_saved">Android stopped the job: apps may work in the background for 6 hours a day at most. The part finished until then was saved</string>
+    <string name="error_interrupted">The app was closed while a job was running. Its unfinished output was deleted. Any waiting jobs are lost as well</string>
+    <string name="error_time_limit_saved">Android stopped the job: apps may work in the background for 6 hours a day at most. The part finished until then was saved. Waiting jobs go on when the app is opened</string>
     <string name="error_no_input">Choose a file for {in} first</string>
     <string name="error_local_network">Android blocks the local network. Allow “Nearby devices” for this app in the settings</string>
     <string name="error_unsupported_link">Only files can be opened</string>
@@ -135,4 +127,28 @@
     <string name="saving">Saving…</string>
     <string name="note_video_single">Only the first video track is used</string>
     <string name="note_cover_dropped">The cover picture is left out</string>
+    <!-- Queue -->
+    <string name="add_to_queue">Add to queue</string>
+    <string name="waiting_n">Waiting: %1$d</string>
+    <string name="group_finished">Finished</string>
+    <string name="clear_list">Clear list</string>
+    <string name="remove_all">Remove all</string>
+    <plurals name="more_files">
+        <item quantity="one">Same settings for %1$d more: %2$s</item>
+        <item quantity="other">Same settings for %1$d more: %2$s</item>
+    </plurals>
+    <string name="problem_ten_bit_direct">%1$s cannot do 10-bit here. It needs a chip that can, a 10-bit HEVC source (limited range, width a multiple of 16) and MP4 or MOV, without scaling or other options</string>
+    <string name="note_start_after_file">The range seems to start after the end of the file</string>
+    <string name="show_all">Show all (%1$d)</string>
+    <string name="too_many_files">Only the first %1$d files are used</string>
+    <!-- Hardware -->
+    <string name="hardware">Hardware support</string>
+    <string name="decode">Decode</string>
+    <string name="encode">Encode</string>
+    <string name="scaling">Scaling</string>
+    <string name="reset">Reset</string>
+    <string name="codec">Codec</string>
+    <string name="container">Format</string>
+    <string name="choose_input_detail">Video, audio or pictures, one or many</string>
+    <string name="choice_other_encoder">Other…</string>
 </resources>

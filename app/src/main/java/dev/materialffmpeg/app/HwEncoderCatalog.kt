@@ -11,6 +11,7 @@ import dev.materialffmpeg.preset.HardwareEncoders
 import dev.materialffmpeg.preset.HwDecoder
 import dev.materialffmpeg.preset.HwEncoder
 import dev.materialffmpeg.preset.RateMode
+import dev.materialffmpeg.preset.SurfaceColors
 import dev.materialffmpeg.preset.VideoCodec
 import dev.materialffmpeg.preset.VideoStream
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * The claims alone are not enough: drivers fail with settings they list.
  * Software implementations (c2.android.* / OMX.google.*) give empty output or hang from FFmpeg, so they are excluded up front.
  */
-class HwEncoderCatalog(context: Context) : HardwareEncoders {
+class HwEncoderCatalog(context: Context, private val decoders: HardwareDecoders) : HardwareEncoders {
 
     private class Entry(val info: MediaCodecInfo, val codec: VideoCodec, val type: String) {
         val caps: MediaCodecInfo.CodecCapabilities = info.getCapabilitiesForType(type)
@@ -35,6 +36,8 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CBR)) add(RateMode.CBR)
             if (enc.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CQ)) add(RateMode.CQ)
         }
+        /** The profile is the only claim there is. Color formats list 10-bit for frames in memory, not for surfaces */
+        val tenBit = codec == VideoCodec.HEVC && caps.profileLevels.any { it.profile == CodecProfileLevel.HEVCProfileMain10 }
         val maxKbps = video?.bitrateRange?.upper?.div(1000)
     }
 
@@ -75,18 +78,38 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         _results.value = _results.value + (test.key to ok)
     }
 
-    /** One self-test item: a rate control of an implementation, or with null, whether it takes frames straight from a decoder */
-    data class Test(val name: String, val codec: VideoCodec, val mode: RateMode?) {
-        val key get() = "$name|${mode ?: "DIRECT"}"
+    /** Ways from a decoder to an encoder without passing through memory. [colors]: what the encoder is thought to make of RGB */
+    enum class Route(val tenBit: Boolean = false, val gpu: Boolean = false, val colors: SurfaceColors? = null) {
+        DIRECT, DIRECT10(tenBit = true),
+        GPU_BT709(gpu = true, colors = SurfaceColors.BT709), GPU_BT601(gpu = true, colors = SurfaceColors.BT601),
+        /** With the colors found before */
+        GPU_HDR(tenBit = true, gpu = true),
     }
 
-    /** Direct passing comes last, as it matters least and needs a rate control that works */
-    fun allTests(): List<Test> = entries.flatMap { e -> e.modes.map { Test(e.info.name, e.codec, it) } } +
-        entries.filter { isCodec2(it.info.name) }.map { Test(it.info.name, it.codec, null) }
+    /** One self-test item: a rate control of an implementation, or a route to it */
+    data class Test(val name: String, val codec: VideoCodec, val mode: RateMode?, val route: Route? = null) {
+        val key get() = "$name|${route ?: mode}"
+    }
 
-    /** A rate control for the direct test, null when the implementation failed with all of them */
+    /** The routes come last, as they matter least and need a rate control that works */
+    fun allTests(): List<Test> {
+        val hdrDecoder = decoders.find(HDR_1080P)?.direct == true
+        val routes = entries.filter { isCodec2(it.info.name) }.flatMap { e ->
+            Route.entries.filter { (!it.tenBit || hdrDecoder) && (it != Route.DIRECT10 || e.tenBit) }.map { Test(e.info.name, e.codec, null, it) }
+        }
+        return entries.flatMap { e -> e.modes.map { Test(e.info.name, e.codec, it) } } + routes
+    }
+
+    /** A rate control for testing a route, null when the implementation failed with all of them */
     fun workingMode(test: Test): RateMode? = entries.first { it.info.name == test.name && it.codec == test.codec }.modes
-        .firstOrNull { _results.value[Test(test.name, test.codec, it).key] == true }
+        .firstOrNull { passed(test.name, test.codec, it) }
+
+    /** Null when the implementation takes nothing from the GPU, or was not tested with it yet */
+    fun gpuColors(name: String, codec: VideoCodec): SurfaceColors? =
+        listOf(Route.GPU_BT709, Route.GPU_BT601).firstOrNull { passed(name, codec, route = it) }?.colors
+
+    private fun passed(name: String, codec: VideoCodec, mode: RateMode? = null, route: Route? = null) =
+        _results.value[Test(name, codec, mode, route).key] == true
 
     fun pendingTests() = allTests().filter { it.key !in _results.value }
 
@@ -109,12 +132,15 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
         val usable = modes.filterTo(mutableSetOf()) { result(it) != false }
         if (usable.isEmpty() || (mode != null && mode !in usable)) return null
         val verified = if (mode != null) result(mode) else true.takeIf { usable.any { result(it) == true } }
+        // FFmpeg does not round the size up for frames from a decoder, so it has to be listed or the one the self-test used
+        val directSize = video!!.supports(width, height, wholeBlocks = false) || setOf(width, height) == setOf(1920, 1080)
         return HwEncoder(
             info.name, codec, usable, maxKbps, verified,
             operatingRate = operatingRate(info.name),
-            // FFmpeg does not round the size up here, so it has to be listed or the one the self-test used
-            direct = results[Test(info.name, codec, null).key] == true &&
-                (video!!.supports(width, height, wholeBlocks = false) || setOf(width, height) == setOf(1920, 1080)),
+            direct = directSize && passed(info.name, codec, route = Route.DIRECT),
+            directTenBit = directSize && passed(info.name, codec, route = Route.DIRECT10),
+            gpu = if (directSize) gpuColors(info.name, codec) else null,
+            gpuHdr = directSize && passed(info.name, codec, route = Route.GPU_HDR),
         )
     }
 
@@ -123,6 +149,7 @@ class HwEncoderCatalog(context: Context) : HardwareEncoders {
 
     private companion object {
         const val FINGERPRINT = "_fingerprint"
+        val HDR_1080P = VideoStream("hevc", "Main 10", 1920, 1080, 30.0, "yuv420p10le", 0, null, null, null, null, 0)
     }
 }
 
@@ -175,13 +202,17 @@ class HwDecoderCatalog : HardwareDecoders {
     }
 
     private companion object {
-        /** Names of ffprobe. 8-bit only, see CommandBuilder.decoding */
+        /**
+         * Names of ffprobe. 10-bit is HEVC only: the Snapdragon draws VP9 Profile 2 with the colors of BT.709, as its streams
+         * do not say much about them
+         */
         val PROFILES = mapOf(
             (VideoCodec.H264 to "Constrained Baseline") to CodecProfileLevel.AVCProfileConstrainedBaseline,
             (VideoCodec.H264 to "Baseline") to CodecProfileLevel.AVCProfileBaseline,
             (VideoCodec.H264 to "Main") to CodecProfileLevel.AVCProfileMain,
             (VideoCodec.H264 to "High") to CodecProfileLevel.AVCProfileHigh,
             (VideoCodec.HEVC to "Main") to CodecProfileLevel.HEVCProfileMain,
+            (VideoCodec.HEVC to "Main 10") to CodecProfileLevel.HEVCProfileMain10,
             (VideoCodec.VP9 to "Profile 0") to CodecProfileLevel.VP9Profile0,
             (VideoCodec.AV1 to "Main") to CodecProfileLevel.AV1ProfileMain8,
         )

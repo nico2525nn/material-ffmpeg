@@ -124,6 +124,7 @@ data class VideoStream(
     val displayHeight get() = if (rotation % 180 != 0) width else height
     val isRgb get() = colorSpace == "gbr" || pixFmt.startsWith("rgb") || pixFmt.startsWith("bgr") || pixFmt.startsWith("gbr") ||
         pixFmt.startsWith("argb") || pixFmt.startsWith("abgr") || pixFmt == "pal8"
+    val isTenBit get() = pixFmt == "yuv420p10le"
     val isHdr get() = colorTransfer == "smpte2084" || colorTransfer == "arib-std-b67"
 
     /**
