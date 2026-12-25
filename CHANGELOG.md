@@ -2,6 +2,23 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-25
+
+### Changed
+
+- **Faster HW encoding.** Decoding uses the hardware as well, and for MP4 and MOV without scaling, frames go straight to the encoder. From 1080p H.264 to HEVC: 45 → 204 fps on a Snapdragon 888 with the screen off, 32 → 78 fps on a Helio G99 (32 with the command of 0.2.2; the app did not offer it there, see below). From 4K to 4K HEVC: 8.6 → 77 fps on the Snapdragon
+- HDR to SDR with a HW encoder is 2 to 3 times as fast (1080p to HEVC: 6.9 → 15 fps on the Snapdragon, 12 → 40 fps on the Helio). HLG looks different from before: it now follows BT.2100 exactly, which shows most in saturated colors
+- SW encoders get HW decoding from 2560x1440 up. If a HW decoder fails, the job runs again with the software one
+- MKV, WebM, scaling and fps changes also decode in hardware now, but copy the frames through memory. With the screen on, a Snapdragon 888 may do these slower than 0.2.2; with the screen off they are about twice as fast
+- Rotated video keeps its rotation tag when frames go straight to the encoder, instead of being turned
+
+### Fixed
+
+- On MediaTek, HW encoding was not offered for sizes that are not multiples of 16, which includes 1080p
+- HW encoding on MediaTek ran at less than half the possible speed
+- Command screen: H.264 in AVI and raw streams decoded with `-hwaccel mediacodec` lost nearly every frame, and MP4 files cut without encoding showed hidden frames or lost visible ones
+- Commands that end at once (`-version`, a wrong option) took 2 seconds longer than needed
+
 ## [0.2.2] - 2026-12-23
 
 ### Fixed
@@ -115,6 +132,7 @@ First release.
 - Long encodes may be stopped by the Android 15+ foreground service limit (6 hours per 24 hours)
 - 32-bit devices (`armeabi-v7a` / `x86`) are not supported
 
+[0.3.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.3.0
 [0.2.2]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.2
 [0.2.1]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.1
 [0.2.0]: https://github.com/nico2525nn/material-ffmpeg/releases/tag/v0.2.0

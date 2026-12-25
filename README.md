@@ -31,13 +31,25 @@ What a device claims about its MediaCodec HW encoders and what actually works fr
 2. When opened, **checks each untested combination (implementation × rate control) by actually encoding one second**. While this runs, the video section shows "Testing HW encoders…"
 3. Saves the results and tests again after an OS update (drivers may change) or an app update (FFmpeg may change)
 4. Offers only combinations that work at the output resolution and have not failed the test
-5. If a HW encoder still fails or stops responding during a job, offers to run it again with the SW encoder
+5. Checks which encoders take frames straight from a HW decoder, the fastest way, and only uses it there
+6. If a HW encoder still fails or stops responding during a job, offers to run it again with the SW encoder
 
 ## Supported devices
 
 - Android 10 (API 29) or later
 - ABIs: `arm64-v8a` (nearly every real device) and `x86_64` (emulators, some Chromebooks). 32-bit (`armeabi-v7a` / `x86`) is not supported
-- Tested on: Xperia 5 III (Android 13), Android 17 emulator (x86_64)
+- Tested on: Xperia 5 III (Snapdragon 888, Android 13), ZTAB020 tablet (Helio G99, Android 13), Android 17 emulator (x86_64)
+
+## Limitations
+
+- HW encoders get 8-bit video only. 10-bit output needs a SW encoder, and 10-bit input is decoded in software
+- SW encoders such as x264 use the CPU alone, so their speed is that of the CPU
+- What HW encoders can do (codecs, sizes, rate controls) depends on the device. Only Snapdragon 888 and Helio G99 are tested
+- Going straight from HW decoder to HW encoder, the fastest way, works for MP4 and MOV without scaling, fps changes or extra options
+- One job at a time, without a queue
+- Android 15 and later allow 6 hours of work a day in the background
+- The command screen writes to the cache first, so it needs free space for the output twice
+- No Vulkan filters, and no libfdk-aac, whose license does not allow distribution with GPL code
 
 ## Download
 
